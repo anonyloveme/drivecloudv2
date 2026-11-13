@@ -1,0 +1,448 @@
+<script setup lang="ts">
+/**
+ * FilesView — the main Drive workspace.
+ * Hero + quick actions + breadcrumb/search + list/grid + storage rail.
+ */
+import { ref, computed, watch, inject, onMounted, onUnmounted, type Ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import {
+  FolderOpen,
+  FolderPlus,
+  Globe2,
+  HardDrive,
+  LayoutGrid,
+  RefreshCw,
+  Upload,
+  Files,
+} from '@lucide/vue'
+import {
+  useFilesQuery,
+  useCreateFolder,
+  useRenameFile,
+  useDeleteFiles,
+} from '../composables/useFilesQuery'
+import { useFileSelection } from '../composables/useFileSelection'
+import { downloadUrl } from '../api/filesApi'
+import { useUploadQueue } from '@/features/upload/composables/useUploadQueue'
+import type { FileItem } from '@/shared/types'
+import { isPreviewable } from '@/features/media/utils/fileType'
+
+import FileBreadcrumb from '../components/FileBreadcrumb.vue'
+import FileToolbar from '../components/FileToolbar.vue'
+import FileTable from '../components/FileTable.vue'
+import FileGrid from '../components/FileGrid.vue'
+import StoragePanel from '../components/StoragePanel.vue'
+import CreateFolderDialog from '../components/CreateFolderDialog.vue'
+import RenameDialog from '../components/RenameDialog.vue'
+import ConfirmDeleteDialog from '../components/ConfirmDeleteDialog.vue'
+import ShareDialog from '@/features/share/components/ShareDialog.vue'
+import FilePreviewModal from '@/features/media/components/FilePreviewModal.vue'
+import PageHero from '@/shared/components/PageHero.vue'
+
+const route = useRoute()
+const router = useRouter()
+const { t } = useI18n()
+
+// ──────────────────────────────────────────────
+// Path (route query)
+// ──────────────────────────────────────────────
+const currentPath = computed({
+  get: () => (route.query.path as string) || '/',
+  set: (val: string) => {
+    router.replace({ query: { ...route.query, path: val || undefined } })
+  },
+})
+
+function navigateTo(path: string) {
+  currentPath.value = path
+}
+
+// ──────────────────────────────────────────────
+// Data
+// ──────────────────────────────────────────────
+const { files, storageUsed, isLoading, error, refetch } = useFilesQuery(currentPath)
+
+const searchQuery = ref('')
+const visibleFiles = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return files.value
+  return files.value.filter((f) => f.filename.toLowerCase().includes(q))
+})
+
+// ──────────────────────────────────────────────
+// View mode (persisted)
+// ──────────────────────────────────────────────
+const viewMode = ref<'list' | 'grid'>(
+  (localStorage.getItem('fileViewMode') as 'list' | 'grid') || 'list',
+)
+watch(viewMode, (v) => localStorage.setItem('fileViewMode', v))
+
+// ──────────────────────────────────────────────
+// Selection
+// ──────────────────────────────────────────────
+const selection = useFileSelection(() => files.value)
+
+watch(currentPath, () => {
+  selection.clearSelection()
+  searchQuery.value = ''
+})
+
+// ──────────────────────────────────────────────
+// Dialogs
+// ──────────────────────────────────────────────
+const showCreateFolder = ref(false)
+const showRename = ref(false)
+const renameFile = ref<FileItem | null>(null)
+const showDeleteConfirm = ref(false)
+const deleteTarget = ref<FileItem[]>([])
+
+const createFolderMut = useCreateFolder(currentPath)
+const renameMut = useRenameFile(currentPath)
+const deleteMut = useDeleteFiles(currentPath)
+
+function handleCreateFolder(name: string) {
+  createFolderMut.mutate(
+    { name },
+    {
+      onSuccess: () => {
+        showCreateFolder.value = false
+      },
+    },
+  )
+}
+
+function handleOpenRename(file: FileItem) {
+  renameFile.value = file
+  showRename.value = true
+}
+
+function handleRename(newName: string) {
+  if (!renameFile.value) return
+  renameMut.mutate(
+    { id: renameFile.value.id, newName },
+    {
+      onSuccess: () => {
+        showRename.value = false
+        renameFile.value = null
+      },
+    },
+  )
+}
+
+function handleDeleteSingle(file: FileItem) {
+  deleteTarget.value = [file]
+  showDeleteConfirm.value = true
+}
+
+function handleDeleteSelected() {
+  deleteTarget.value = selection.getSelectedFiles()
+  showDeleteConfirm.value = true
+}
+
+function confirmDelete() {
+  const ids = deleteTarget.value.map((f) => f.id)
+  deleteMut.mutate(ids, {
+    onSuccess: () => {
+      showDeleteConfirm.value = false
+      deleteTarget.value = []
+      selection.clearSelection()
+    },
+  })
+}
+
+function handleDblClick(file: FileItem) {
+  if (file.is_folder) {
+    const newPath =
+      currentPath.value === '/' ? `/${file.filename}` : `${currentPath.value}/${file.filename}`
+    navigateTo(newPath)
+  } else if (isPreviewable(file.mime_type, file.filename)) {
+    previewFile.value = file
+    showPreview.value = true
+  }
+}
+
+// ──────────────────────────────────────────────
+// Preview / download / share
+// ──────────────────────────────────────────────
+const showPreview = ref(false)
+const previewFile = ref<FileItem | null>(null)
+
+function handleDownload(file: FileItem) {
+  if (file.is_folder) {
+    // Folder tải về dưới dạng ZIP qua endpoint stream riêng.
+    window.open(`/download/folder/${file.id}`, '_blank')
+  } else {
+    window.open(downloadUrl(file.id), '_blank')
+  }
+}
+
+function handleDownloadSelected() {
+  const selected = selection.getSelectedFiles()
+  if (selected.length === 0) return
+  if (selected.length === 1 && !selected[0]!.is_folder) {
+    window.open(downloadUrl(selected[0]!.id), '_blank')
+  } else {
+    const ids = selected.map((f) => f.id)
+    fetch('/download/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ ids }),
+    })
+      .then((resp) => {
+        if (!resp.ok) throw new Error('Download failed')
+        return resp.blob()
+      })
+      .then((blob) => {
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `files_${selected.length}.zip`
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(url)
+      })
+      .catch(() => {
+        for (const file of selected) {
+          if (!file.is_folder) window.open(downloadUrl(file.id), '_blank')
+        }
+      })
+  }
+}
+
+const showShareDialog = ref(false)
+const shareFile = ref<FileItem | null>(null)
+
+function handleShare(file: FileItem) {
+  shareFile.value = file
+  showShareDialog.value = true
+}
+
+// ──────────────────────────────────────────────
+// Upload
+// ──────────────────────────────────────────────
+const uploadQueue = useUploadQueue()
+const panelCollapsed = inject<Ref<boolean>>('uploadPanelCollapsed')
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
+function openFilePicker() {
+  fileInputRef.value?.click()
+}
+
+function handleFileInputChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  if (!input.files?.length) return
+  const picked = Array.from(input.files)
+  uploadQueue.enqueueFiles(picked, currentPath.value)
+  if (panelCollapsed) panelCollapsed.value = false
+  input.value = ''
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B'
+  const k = 1024
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
+}
+
+// Drop overlay reads the active folder from window
+onMounted(() => {
+  ;(window as unknown as Record<string, unknown>).__currentPath = currentPath.value
+})
+watch(currentPath, (p) => {
+  ;(window as unknown as Record<string, unknown>).__currentPath = p
+})
+onUnmounted(() => {
+  delete (window as unknown as Record<string, unknown>).__currentPath
+})
+</script>
+
+<template>
+  <div class="flex h-full flex-col gap-4 overflow-hidden p-4 md:p-6">
+    <!-- Hero -->
+    <PageHero
+      :title="t('files.my_files')"
+      :subtitle="t('files.my_files_desc')"
+      :icon="FolderOpen"
+      tone="indigo"
+      compact
+      class="shrink-0"
+    >
+      <template #stats>
+        <span class="chip-glass">
+          <Files :size="12" />
+          {{ files.length }} {{ t('items_suffix') }}
+        </span>
+        <span class="chip-glass">
+          <HardDrive :size="12" />
+          {{ formatBytes(storageUsed) }}
+        </span>
+        <span v-if="searchQuery" class="chip-glass">
+          {{ visibleFiles.length }} / {{ files.length }}
+        </span>
+      </template>
+
+      <template #actions>
+        <button class="btn-glass !py-2" @click="router.push('/remote')">
+          <Globe2 :size="16" />
+          <span class="hidden sm:inline">{{ t('nav.remote_upload') }}</span>
+        </button>
+        <button class="btn-glass !py-2" @click="showCreateFolder = true">
+          <FolderPlus :size="16" />
+          <span class="hidden sm:inline">{{ t('files.new_folder') }}</span>
+        </button>
+        <button
+          class="btn !bg-white !py-2 !text-indigo-700 shadow-lg hover:!bg-indigo-50"
+          @click="openFilePicker"
+        >
+          <Upload :size="16" />
+          {{ t('upload.action') }}
+        </button>
+      </template>
+    </PageHero>
+
+    <input ref="fileInputRef" type="file" multiple class="hidden" @change="handleFileInputChange" />
+
+    <!-- Workspace -->
+    <div class="flex min-h-0 flex-1 gap-4">
+      <section class="app-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <!-- Header -->
+        <div class="flex flex-col gap-2.5 border-b border-slate-100 p-3 dark:border-white/10">
+          <div class="flex items-center gap-2">
+            <FileBreadcrumb :current-path="currentPath" @navigate="navigateTo" />
+            <button
+              class="icon-btn ml-auto !h-8 !w-8"
+              :title="t('refresh')"
+              @click="refetch()"
+            >
+              <RefreshCw :size="15" :class="isLoading ? 'animate-spin' : ''" />
+            </button>
+          </div>
+          <FileToolbar
+            :view-mode="viewMode"
+            :selected-count="selection.selectedCount.value"
+            :search="searchQuery"
+            @update:view-mode="viewMode = $event"
+            @update:search="searchQuery = $event"
+            @download-selected="handleDownloadSelected"
+            @delete-selected="handleDeleteSelected"
+            @clear-selection="selection.clearSelection()"
+          />
+        </div>
+
+        <!-- Error -->
+        <div v-if="error" class="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+          <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-500 dark:bg-rose-500/10">
+            <RefreshCw :size="24" />
+          </div>
+          <p class="text-sm font-bold text-rose-500">{{ t('error.load_failed') }}</p>
+          <button class="btn-primary !py-2" @click="refetch()">
+            <RefreshCw :size="15" />
+            {{ t('error.retry') }}
+          </button>
+        </div>
+
+        <!-- Empty -->
+        <div
+          v-else-if="!isLoading && visibleFiles.length === 0"
+          class="flex flex-1 flex-col items-center justify-center gap-3 p-6"
+        >
+          <div
+            class="flex h-20 w-20 items-center justify-center rounded-3xl bg-linear-to-br from-indigo-50 to-violet-50 text-indigo-400 dark:from-indigo-500/10 dark:to-violet-500/5 dark:text-indigo-300"
+          >
+            <component :is="searchQuery ? LayoutGrid : FolderOpen" :size="36" :stroke-width="1.6" />
+          </div>
+          <p class="text-base font-extrabold text-slate-500 dark:text-slate-400">
+            {{ searchQuery ? `${t('no_results')} “${searchQuery}”` : t('files.empty') }}
+          </p>
+          <div v-if="!searchQuery" class="mt-1 flex gap-2">
+            <button class="btn-outline !py-2" @click="showCreateFolder = true">
+              <FolderPlus :size="15" />
+              {{ t('files.new_folder') }}
+            </button>
+            <button class="btn-primary !py-2" @click="openFilePicker">
+              <Upload :size="15" />
+              {{ t('upload.action') }}
+            </button>
+          </div>
+          <button v-else class="btn-ghost !py-2 text-sm" @click="searchQuery = ''">
+            {{ t('clear_search') }}
+          </button>
+        </div>
+
+        <!-- Content -->
+        <div v-else class="min-h-0 flex-1 overflow-auto p-3">
+          <FileTable
+            v-if="viewMode === 'list'"
+            :files="visibleFiles"
+            :selected-ids="selection.selectedIds.value"
+            :is-loading="isLoading"
+            @click="(f, e) => selection.handleClick(f, e)"
+            @dblclick="handleDblClick"
+            @context-menu="(f, e) => selection.handleClick(f, e)"
+            @rename="handleOpenRename"
+            @delete="handleDeleteSingle"
+            @download="handleDownload"
+            @share="handleShare"
+          />
+          <FileGrid
+            v-else
+            :files="visibleFiles"
+            :selected-ids="selection.selectedIds.value"
+            :is-loading="isLoading"
+            @click="(f, e) => selection.handleClick(f, e)"
+            @dblclick="handleDblClick"
+            @context-menu="(f, e) => selection.handleClick(f, e)"
+            @download="handleDownload"
+            @share="handleShare"
+          />
+        </div>
+
+        <!-- Footer -->
+        <div
+          class="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-2.5 text-[11px] font-bold text-slate-400 dark:border-white/10"
+        >
+          <span>{{ visibleFiles.length }} {{ t('items_suffix') }}</span>
+          <span v-if="selection.selectedCount.value > 0" class="text-indigo-500 dark:text-indigo-300">
+            {{ t('files.n_selected', { n: selection.selectedCount.value }) }}
+          </span>
+          <span v-else class="hidden sm:inline">{{ t('status_online') }}</span>
+        </div>
+      </section>
+
+      <StoragePanel :storage-used="storageUsed" :files="files" />
+    </div>
+
+    <!-- Dialogs -->
+    <CreateFolderDialog
+      :open="showCreateFolder"
+      @close="showCreateFolder = false"
+      @create="handleCreateFolder"
+    />
+    <RenameDialog
+      :open="showRename"
+      :current-name="renameFile?.filename ?? ''"
+      @close="showRename = false"
+      @rename="handleRename"
+    />
+    <ConfirmDeleteDialog
+      :open="showDeleteConfirm"
+      :item-name="deleteTarget[0]?.filename ?? ''"
+      :item-count="deleteTarget.length"
+      @close="showDeleteConfirm = false"
+      @confirm="confirmDelete"
+    />
+    <ShareDialog :open="showShareDialog" :file="shareFile" @close="showShareDialog = false" />
+    <FilePreviewModal
+      :open="showPreview"
+      :file="previewFile"
+      :file-list="visibleFiles.filter((f) => !f.is_folder && isPreviewable(f.mime_type, f.filename))"
+      :subtitle-list="visibleFiles.filter((f) => !f.is_folder)"
+      @close="showPreview = false"
+      @navigate="previewFile = $event"
+    />
+  </div>
+</template>

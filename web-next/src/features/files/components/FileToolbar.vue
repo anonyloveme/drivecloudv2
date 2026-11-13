@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+import { Download, LayoutGrid, LayoutList, Search, Trash2, X } from '@lucide/vue'
+
+defineProps<{
+  viewMode: 'list' | 'grid'
+  selectedCount: number
+  search: string
+}>()
+
+const emit = defineEmits<{
+  'update:viewMode': [mode: 'list' | 'grid']
+  'update:search': [value: string]
+  downloadSelected: []
+  deleteSelected: []
+  clearSelection: []
+}>()
+
+const { t } = useI18n()
+</script>
+
+<template>
+  <div class="flex w-full flex-wrap items-center gap-2">
+    <!-- Bulk selection bar -->
+    <template v-if="selectedCount > 0">
+      <span class="chip bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+        {{ t('files.n_selected', { n: selectedCount }) }}
+      </span>
+      <button class="btn-soft !px-3 !py-1.5 text-xs" @click="emit('downloadSelected')">
+        <Download :size="14" />
+        <span class="hidden sm:inline">{{ t('download') }}</span>
+      </button>
+      <button class="btn-danger !px-3 !py-1.5 text-xs" @click="emit('deleteSelected')">
+        <Trash2 :size="14" />
+        <span class="hidden sm:inline">{{ t('delete') }}</span>
+      </button>
+      <button class="icon-btn !h-8 !w-8" :title="t('clear')" @click="emit('clearSelection')">
+        <X :size="15" />
+      </button>
+    </template>
+
+    <!-- Search -->
+    <template v-else>
+      <div class="relative min-w-0 flex-1 sm:max-w-xs">
+        <Search
+          :size="15"
+          class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+        />
+        <input
+          :value="search"
+          type="text"
+          :placeholder="t('search_placeholder')"
+          :aria-label="t('search_placeholder')"
+          class="field-sm !rounded-xl !py-2 !pl-9 !pr-8"
+          @input="emit('update:search', ($event.target as HTMLInputElement).value)"
+        />
+        <button
+          v-if="search"
+          class="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+          :title="t('clear')"
+          :aria-label="t('clear')"
+          @click="emit('update:search', '')"
+        >
+          <X :size="14" />
+        </button>
+      </div>
+    </template>
+
+    <!-- View toggle -->
+    <div class="ml-auto flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-white/5">
+      <button
+        class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
+        :class="
+          viewMode === 'list'
+            ? 'bg-indigo-50 text-indigo-600 shadow-sm dark:bg-indigo-500/20 dark:text-indigo-300'
+            : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+        "
+        :title="t('view_list')"
+        @click="emit('update:viewMode', 'list')"
+      >
+        <LayoutList :size="16" />
+      </button>
+      <button
+        class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
+        :class="
+          viewMode === 'grid'
+            ? 'bg-indigo-50 text-indigo-600 shadow-sm dark:bg-indigo-500/20 dark:text-indigo-300'
+            : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+        "
+        :title="t('view_grid')"
+        @click="emit('update:viewMode', 'grid')"
+      >
+        <LayoutGrid :size="16" />
+      </button>
+    </div>
+  </div>
+</template>
