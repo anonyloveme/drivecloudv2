@@ -68,7 +68,7 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
                 index < stepIndex
                   ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
                   : index === stepIndex
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
+                    ? 'bg-primary-600 text-white shadow-md shadow-primary-500/30'
                     : 'bg-slate-100 text-slate-400 dark:bg-white/10 dark:text-slate-500'
               "
             >
@@ -77,7 +77,7 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
             </span>
             <span
               class="hidden text-[10px] font-extrabold uppercase tracking-wide sm:inline"
-              :class="index === stepIndex ? 'text-indigo-600 dark:text-indigo-300' : 'text-slate-400'"
+              :class="index === stepIndex ? 'text-primary-600 dark:text-primary-300' : 'text-slate-400'"
             >
               {{ label }}
             </span>
@@ -91,7 +91,7 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
       </div>
       <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
         <div
-          class="h-full rounded-full bg-linear-to-r from-indigo-500 to-violet-500 transition-all duration-500"
+          class="h-full rounded-full bg-linear-to-r from-primary-500 to-primary-500 transition-all duration-500"
           :style="{ width: `${progress}%` }"
         />
       </div>

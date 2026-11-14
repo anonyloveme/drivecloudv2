@@ -328,6 +328,12 @@ func UpdateTaskWithFile(taskID string, status string, percent int, msg string, f
 		phase = "remote_download"
 	case "uploading_to_server":
 		phase = "server_upload"
+	case "done", "error", "cancelled":
+		// Terminal states must not keep a stale phase (e.g. "telegram_upload")
+		// from the last progress update: the API exposes `phase` to the client
+		// and a finished task showing an in-progress phase makes the UI render
+		// a spinner forever after a page reload.
+		phase = status
 	}
 
 	progress := float64(percent)
@@ -1537,9 +1543,17 @@ func GetActiveTasks(username string) map[string]*UploadStatus {
 
 	tasks := make(map[string]*UploadStatus)
 	for id, status := range UploadTasks {
-		if status.Owner == username {
-			tasks[id] = status
+		if status.Owner != username {
+			continue
 		}
+		// Only expose tasks that are still running. Finished tasks linger in
+		// memory for an hour (scheduleTaskCleanup), and handing them out here
+		// made a fresh page load rehydrate them as if they were in progress.
+		switch status.Status {
+		case "done", "error", "cancelled":
+			continue
+		}
+		tasks[id] = status
 	}
 	return tasks
 }

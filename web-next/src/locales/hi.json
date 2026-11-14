@@ -723,6 +723,7 @@
     "modified": "संशोधित तिथि",
     "my_files": "मेरी फ़ाइलें",
     "n_selected": "{n} चयनित",
+    "select_all": "सभी चुनें",
     "name": "नाम",
     "new": "नया",
     "new_folder": "नया फ़ोल्डर",
@@ -958,5 +959,12 @@
   "confirm_delete": "हटाएं",
   "deleting": "हटाया जा रहा है...",
   "bot_deleted": "बॉट {id} हटा दिया गया",
-  "bot_not_found": "पूल में बॉट नहीं मिला"
+  "bot_not_found": "पूल में बॉट नहीं मिला",
+  "viewer": {
+    "loading_document": "दस्तावेज़ लोड हो रहा है...",
+    "load_failed": "यह दस्तावेज़ प्रदर्शित नहीं हो सका",
+    "legacy_office_title": "यह पुराना Office प्रारूप है",
+    "legacy_office_hint": "{ext} फ़ाइलों को नए प्रारूप (docx/xlsx/pptx) में बदलना होगा — या डाउनलोड करके Office में खोलें।",
+    "download_to_view": "देखने के लिए डाउनलोड करें"
+  }
 }

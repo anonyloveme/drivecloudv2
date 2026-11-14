@@ -63,3 +63,6 @@ telecloud-frontend-main/
 # Docs
 ARCHITECTURE.md
 .run/
+
+# Build outputs / logs
+*.log

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -16,7 +16,7 @@ import {
 } from '@lucide/vue'
 import { api } from '@/shared/api/apiClient'
 import { useTheme } from '@/shared/composables/useTheme'
-import { useUserSettingsQuery } from '@/features/settings/composables/useSettings'
+import { useAdmin, useUserSettingsQuery } from '@/features/settings/composables/useSettings'
 
 defineProps<{ wsConnected: boolean }>()
 const emit = defineEmits<{ toggleMobileSidebar: [] }>()
@@ -40,7 +40,14 @@ const titleKeys: Record<string, string> = {
 
 const pageTitle = computed(() => t(titleKeys[String(route.name)] ?? 'app_name'))
 const username = computed(() => userSettings.value?.username || 'admin')
-const isAdmin = computed(() => userSettings.value?.is_admin !== false)
+// Strict: `is_admin` is absent while the query is loading, and a child account
+// must never be treated as admin by default.
+const isAdmin = computed(() => userSettings.value?.is_admin === true)
+
+// Publish the role to the module-level singleton so the sidebar (and anything
+// else mounted outside SettingsView) can hide admin-only navigation.
+const { setAdmin } = useAdmin()
+watch(userSettings, (v) => { if (v) setAdmin(v.is_admin === true) }, { immediate: true })
 const initial = computed(() => username.value.slice(0, 1).toUpperCase())
 
 const themeLabel = computed(() => {
@@ -104,6 +111,14 @@ async function handleLogout() {
   <header
     class="relative z-50 flex h-16 shrink-0 items-center gap-3 border-b border-slate-200/70 bg-white/75 px-3 backdrop-blur-xl dark:border-white/10 dark:bg-[#080d1c]/80 md:px-6"
   >
+    <!--
+      Vạch màu nhận diện chạy ngang đỉnh topbar: cho thanh khung một bản sắc
+      riêng thay vì trắng trơn, đồng thời nối thị giác với logo xanh ở sidebar.
+    -->
+    <span
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-primary-500 via-primary-400 to-sky-400 dark:from-primary-400 dark:via-primary-300 dark:to-sky-300"
+    />
     <button
       class="icon-btn lg:hidden"
       aria-label="Open navigation"
@@ -165,7 +180,7 @@ async function handleLogout() {
             class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-sm font-bold transition-colors"
             :class="
               mode === opt.key
-                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
                 : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5'
             "
             @click="pickTheme(opt.key)"
@@ -196,7 +211,7 @@ async function handleLogout() {
             class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-bold transition-colors"
             :class="
               locale === lang.code
-                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
                 : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5'
             "
             @click="setLocale(lang.code)"
@@ -217,7 +232,7 @@ async function handleLogout() {
           @click="openMenu = openMenu === 'user' ? null : 'user'"
         >
           <span
-            class="flex h-8 w-8 items-center justify-center rounded-xl bg-linear-to-br from-indigo-500 to-violet-600 text-sm font-extrabold text-white shadow-md shadow-indigo-500/30"
+            class="flex h-8 w-8 items-center justify-center rounded-xl bg-linear-to-br from-primary-500 to-primary-600 text-sm font-extrabold text-white shadow-md shadow-primary-500/30"
           >
             {{ initial }}
           </span>
@@ -233,7 +248,7 @@ async function handleLogout() {
         >
           <div class="flex items-center gap-3 border-b border-slate-100 p-4 dark:border-white/10">
             <span
-              class="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-indigo-500 to-violet-600 text-base font-extrabold text-white"
+              class="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-primary-500 to-primary-600 text-base font-extrabold text-white"
             >
               {{ initial }}
             </span>

@@ -89,10 +89,16 @@ func (h *Handler) handleGetProxyImage(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
-
-	client := &http.Client{
-		Timeout: 15 * time.Second,
+	// SSRF guard: this endpoint fetches an arbitrary user-supplied URL, so it must
+	// use the dial-time validated client. Previously a plain http.Client was used
+	// and the only barrier was the response Content-Type: a host on loopback or a
+	// CGNAT/Tailscale address answering image/png was proxied back verbatim.
+	if utils.IsPrivateIP(targetURL) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
 	}
+
+	client := utils.SafeHTTPClient(15 * time.Second)
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), "GET", targetURL, nil)
 	if err != nil {
@@ -171,6 +177,21 @@ func (h *Handler) handlePostYTDLPDownload(c *gin.Context) {
 	formatID := c.PostForm("format_id")
 	downloadType := c.PostForm("download_type")
 	path := c.PostForm("path")
+
+	// Từ chối sớm khi yt-dlp/ffmpeg chưa được cài. Trước đây handler vẫn trả
+	// 200 "started" rồi để goroutine chết ngầm, khiến UI hiện task quay mãi
+	// mà không có thông báo nào. Cùng điều kiện với handleGetYTDLPStatus.
+	ytdlpEnabled := h.cfg.YTDLPPath != "disabled" && h.cfg.YTDLPPath != "disable"
+	ffmpegEnabled := h.cfg.FFMPEGPath != "disabled" && h.cfg.FFMPEGPath != "disable"
+	if !ytdlpEnabled || !ffmpegEnabled {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":   "ytdlp_disabled",
+			"message": "yt-dlp hoặc ffmpeg chưa được cài trên máy chủ",
+			"ytdlp":   ytdlpEnabled,
+			"ffmpeg":  ffmpegEnabled,
+		})
+		return
+	}
 
 	if url == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "url_required"})

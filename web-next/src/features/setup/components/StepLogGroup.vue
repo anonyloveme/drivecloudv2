@@ -73,9 +73,9 @@ function submit() {
       {{ t('setup.log_required') }}
     </p>
 
-    <div class="flex items-start gap-2.5 rounded-2xl bg-indigo-50 p-3.5 dark:bg-indigo-500/10">
-      <ShieldCheck :size="17" class="mt-0.5 shrink-0 text-indigo-500 dark:text-indigo-300" />
-      <p class="text-xs font-medium leading-relaxed text-indigo-700/80 dark:text-indigo-200/80">
+    <div class="flex items-start gap-2.5 rounded-2xl bg-primary-50 p-3.5 dark:bg-primary-500/10">
+      <ShieldCheck :size="17" class="mt-0.5 shrink-0 text-primary-500 dark:text-primary-300" />
+      <p class="text-xs font-medium leading-relaxed text-primary-700/80 dark:text-primary-200/80">
         {{ t('setup.log_hint') }}
       </p>
     </div>

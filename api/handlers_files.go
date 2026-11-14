@@ -511,7 +511,11 @@ func (h *Handler) handlePostRemoteUpload(c *gin.Context) {
 		return
 	}
 
-	if dbPath != "/" {
+	// Skip the folder lookup only for the caller's own root: "/" for an admin and
+	// /<username> for a child account. Testing `dbPath != "/"` alone re-enabled the
+	// lookup for children and made remote-upload into their root return 404
+	// folder_not_found, even though reading and creating folders there worked.
+	if needsFolderLookup(dbPath, username, isAdmin) {
 		var folder database.File
 		err = database.RODB.Get(&folder, "SELECT is_folder FROM files WHERE path = ? AND filename = ? AND is_folder = 1 AND owner = ? AND deleted_at IS NULL", path.Dir(dbPath), path.Base(dbPath), username)
 		if err != nil {

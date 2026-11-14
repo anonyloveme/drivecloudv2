@@ -723,6 +723,7 @@
     "modified": "更新日",
     "my_files": "マイファイル",
     "n_selected": "{n}件選択中",
+    "select_all": "すべて選択",
     "name": "名前",
     "new": "新規作成",
     "new_folder": "新しいフォルダ",
@@ -958,5 +959,12 @@
   "confirm_delete": "削除",
   "deleting": "削除中...",
   "bot_deleted": "ボット {id} を削除しました",
-  "bot_not_found": "プールにボットが見つかりません"
+  "bot_not_found": "プールにボットが見つかりません",
+  "viewer": {
+    "loading_document": "ドキュメントを読み込み中...",
+    "load_failed": "このドキュメントを表示できません",
+    "legacy_office_title": "これは古い Office 形式です",
+    "legacy_office_hint": "{ext} ファイルは新しい形式 (docx/xlsx/pptx) に変換するか、ダウンロードして Office で開いてください。",
+    "download_to_view": "ダウンロードして表示"
+  }
 }

@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from '@lucide/vue'
 import { useFilesQuery } from '@/features/files/composables/useFilesQuery'
+import { useAdmin } from '@/features/settings/composables/useSettings'
 import { STORAGE_TOTAL_BYTES } from '@/shared/config'
 
 defineProps<{
@@ -41,6 +42,10 @@ interface NavItem {
   icon: LucideIcon
   to: string
   section: 'main' | 'tools' | 'admin'
+  /** Set for entries a child account may open even though they sit in the
+   *  admin group. `/settings` is one: children need the Account tab to change
+   *  their own password, while the admin-only tabs are hidden server-side. */
+  allowChild?: boolean
 }
 
 const navItems: NavItem[] = [
@@ -50,10 +55,35 @@ const navItems: NavItem[] = [
   { key: 'media', label: 'nav.media_player', icon: Play, to: '/media', section: 'tools' },
   { key: 'remote', label: 'nav.remote_upload', icon: Globe2, to: '/remote', section: 'tools' },
   { key: 'users', label: 'nav.users', icon: Users, to: '/users', section: 'admin' },
-  { key: 'settings', label: 'nav.settings', icon: Settings, to: '/settings', section: 'admin' },
+  { key: 'settings', label: 'nav.settings', icon: Settings, to: '/settings', section: 'admin', allowChild: true },
 ]
 
 const sections = ['main', 'tools', 'admin'] as const
+
+// Only the admin group is conditional: entries in `main`/`tools` are available to
+// every signed-in account. Within the group a child may still open `allowChild`
+// entries (/settings, for its own Account tab), but then it is shown under
+// "Tools" so a child never sees an "Admin" heading with one member-only link.
+// `isAdmin` is null until /api/settings/user resolves, so admin-only entries stay
+// hidden until then instead of flashing links the user cannot open.
+const { isAdmin } = useAdmin()
+
+function sectionFor(item: NavItem, admin: boolean): NavItem['section'] {
+  if (item.section === 'admin' && !admin) return 'tools'
+  return item.section
+}
+
+const visibleItems = computed(() => {
+  const admin = isAdmin.value === true
+  return navItems
+    .filter((i) => i.section !== 'admin' || admin || i.allowChild === true)
+    .map((i) => ({ ...i, section: sectionFor(i, admin) }))
+})
+
+const visibleSections = computed(() => {
+  const present = new Set(visibleItems.value.map((i) => i.section))
+  return sections.filter((s) => present.has(s))
+})
 
 function isActive(item: NavItem): boolean {
   if (item.to === '/') return route.path === '/'
@@ -86,37 +116,38 @@ function formatBytes(bytes: number): string {
 
 <template>
   <aside
-    class="fixed inset-y-0 left-0 z-50 flex h-full w-[268px] shrink-0 flex-col overflow-hidden bg-[#0a0f1f] text-slate-300 transition-[transform,width] duration-300 lg:static lg:z-auto lg:translate-x-0"
+    class="fixed inset-y-0 left-0 z-50 flex h-full w-[268px] shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-slate-50/60 text-slate-700 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300 transition-[transform,width] duration-300 lg:static lg:z-auto lg:translate-x-0"
     :class="[
       mobileOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
       collapsed ? 'lg:w-[86px]' : 'lg:w-[268px]',
     ]"
   >
-    <!-- ambient glow -->
-    <div
-      class="pointer-events-none absolute inset-0 bg-[radial-gradient(620px_320px_at_10%_-10%,rgba(99,102,241,0.4),transparent_60%),radial-gradient(520px_280px_at_110%_10%,rgba(14,165,233,0.22),transparent_55%)]"
+    <!-- Vạch màu dọc theo mép phải sidebar: nối liền vạch ngang của topbar,
+         tạo thành một khung có bản sắc thay vì trắng trơn. -->
+    <span
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-y-0 right-0 hidden w-[2px] bg-gradient-to-b from-primary-400/70 via-sky-400/40 to-transparent lg:block dark:from-primary-300/60 dark:via-sky-300/30"
     />
-    <div class="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-linear-to-t from-black/40 to-transparent" />
 
     <!-- Brand -->
     <div class="relative flex h-16 shrink-0 items-center gap-3 px-4">
       <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-400 via-indigo-500 to-violet-600 shadow-lg shadow-indigo-900/50"
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary-600"
       >
         <Cloud :size="20" class="text-white" :stroke-width="2.2" />
       </div>
       <div v-if="!collapsed" class="min-w-0 flex-1">
-        <p class="flex items-center gap-2 text-base font-extrabold tracking-tight text-white">
+        <p class="flex items-center gap-2 text-base font-semibold tracking-tight text-slate-800 dark:text-white">
           Drive OS
-          <span class="rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-200">
+          <span class="rounded-md bg-primary-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700 dark:bg-white/10 dark:text-primary-200">
             V2
           </span>
         </p>
-        <p class="truncate text-[11px] font-bold text-slate-400">Telegram Cloud Storage</p>
+        <p class="truncate text-[11px] text-slate-500 dark:text-slate-400">Telegram Cloud Storage</p>
       </div>
       <button
         v-if="!collapsed"
-        class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
+        class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-white/10"
         aria-label="Close navigation"
         @click="emit('close')"
       >
@@ -126,23 +157,23 @@ function formatBytes(bytes: number): string {
 
     <!-- Nav -->
     <nav class="relative flex-1 overflow-y-auto px-3 pb-4 no-scrollbar">
-      <template v-for="section in sections" :key="section">
+      <template v-for="section in visibleSections" :key="section">
         <p
           v-if="!collapsed"
-          class="px-3 pb-1.5 pt-4 text-[10px] font-extrabold uppercase tracking-[0.2em] text-white/30"
+          class="px-3 pb-1.5 pt-4 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 dark:text-white/30"
         >
           {{ t(`nav.section_${section}`) }}
         </p>
         <div v-else class="mx-2 my-3 h-px bg-white/10" />
 
         <button
-          v-for="item in navItems.filter((i) => i.section === section)"
+          v-for="item in visibleItems.filter((i) => i.section === section)"
           :key="item.key"
-          class="group relative mb-1 flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-bold transition-all duration-200"
+          class="group relative mb-0.5 flex min-h-11 w-full items-center gap-3 rounded-full px-4 py-2 text-sm font-medium transition-colors duration-150"
           :class="
             isActive(item)
-              ? 'bg-linear-to-r from-indigo-500/90 via-indigo-500/70 to-violet-500/60 text-white shadow-lg shadow-indigo-950/50 ring-1 ring-white/10'
-              : 'text-slate-400 hover:bg-white/5 hover:text-white'
+              ? 'bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-200'
+              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10'
           "
           :title="collapsed ? t(item.label) : undefined"
           @click="go(item)"
@@ -163,34 +194,34 @@ function formatBytes(bytes: number): string {
     </nav>
 
     <!-- Footer -->
-    <div class="relative shrink-0 space-y-3 border-t border-white/5 p-3">
+    <div class="relative shrink-0 space-y-3 border-t border-slate-100 p-3 dark:border-white/10">
       <!-- Storage widget -->
       <div
         v-if="!collapsed"
-        class="rounded-2xl border border-white/10 bg-white/5 p-3.5 backdrop-blur-sm"
+        class="rounded-xl border border-slate-200 p-3 dark:border-white/10"
       >
         <div class="mb-2 flex items-center gap-2">
-          <HardDrive :size="14" class="text-indigo-300" />
-          <span class="text-[11px] font-extrabold uppercase tracking-[0.14em] text-slate-300">
+          <HardDrive :size="14" class="text-primary-600 dark:text-primary-300" />
+          <span class="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-300">
             {{ t('storage.title') }}
           </span>
         </div>
-        <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+        <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
           <div
-            class="h-full rounded-full bg-linear-to-r from-indigo-400 to-violet-400 transition-all duration-500"
+            class="h-full rounded-full bg-primary-600 transition-all duration-500"
             :style="{ width: `${storagePercent ?? (usedBytes ? 100 : 0)}%`, opacity: storagePercent === null ? 0.6 : 1 }"
           />
         </div>
-        <p class="mt-2 text-[11px] font-bold text-slate-400">
+        <p class="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
           {{ formatBytes(usedBytes) }}
-          <span v-if="STORAGE_TOTAL_BYTES" class="text-slate-500">/ {{ formatBytes(STORAGE_TOTAL_BYTES) }}</span>
+          <span v-if="STORAGE_TOTAL_BYTES" class="text-slate-400">/ {{ formatBytes(STORAGE_TOTAL_BYTES) }}</span>
           <span v-else>{{ t('storage.used') }}</span>
         </p>
       </div>
 
       <!-- Status -->
       <div
-        class="flex items-center gap-2 px-1 text-[11px] font-bold"
+        class="flex items-center gap-2 px-1 text-[11px] font-medium"
         :class="collapsed ? 'justify-center' : ''"
       >
         <span class="relative flex h-2 w-2">
@@ -203,14 +234,14 @@ function formatBytes(bytes: number): string {
             :class="wsConnected ? 'bg-emerald-400' : 'bg-amber-400'"
           />
         </span>
-        <span v-if="!collapsed" class="truncate text-slate-400">
+        <span v-if="!collapsed" class="truncate text-slate-500 dark:text-slate-400">
           {{ wsConnected ? t('status_online') : t('status_reconnecting') }}
         </span>
       </div>
 
       <!-- Collapse toggle (desktop) -->
       <button
-        class="hidden w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-bold text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:flex"
+        class="hidden w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 lg:flex dark:border-white/10 dark:text-slate-400 dark:hover:bg-white/10"
         :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
         @click="emit('toggle')"
       >

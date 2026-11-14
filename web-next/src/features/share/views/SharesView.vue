@@ -117,9 +117,9 @@ function formatBytes(bytes: number): string {
       v-else
       class="m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
     >
-      <!-- Header -->
+      <!-- Header (desktop only — mobile uses stacked cards) -->
       <div
-        class="mb-1 grid items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700"
+        class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 sm:grid"
         style="grid-template-columns: 1fr 200px 80px 100px"
       >
         <span>{{ t('files.name') }}</span>
@@ -137,22 +137,22 @@ function formatBytes(bytes: number): string {
         />
       </div>
 
-      <!-- Rows -->
+      <!-- Rows: stacked cards on mobile, grid on sm+ -->
       <div
         v-for="file in files"
         :key="file.id"
-        class="group grid items-center gap-2 rounded-lg px-3 py-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+        class="group flex flex-col gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 sm:grid sm:items-center sm:py-2.5"
         style="grid-template-columns: 1fr 200px 80px 100px"
       >
-        <!-- Name -->
-        <div class="flex items-center gap-2 overflow-hidden">
+        <!-- Name + actions (row 1 on mobile) -->
+        <div class="flex min-w-0 items-center gap-2">
           <FileIcon
             :folder="file.is_folder"
             :mime="file.mime_type"
             :filename="file.filename"
             size="sm"
           />
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <p class="truncate text-sm font-medium">{{ file.filename }}</p>
             <p class="text-xs text-slate-400">
               {{ file.is_folder ? t('files.folder') : formatBytes(file.size) }}
@@ -161,25 +161,46 @@ function formatBytes(bytes: number): string {
               </span>
             </p>
           </div>
+          <!-- Actions sit next to the name on mobile so they stay reachable -->
+          <div class="flex shrink-0 items-center gap-1 sm:hidden">
+            <button
+              class="rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+              :title="t('copy_share_link')"
+              @click="copyLink(file)"
+            >
+              <Check v-if="copiedId === file.id" :size="16" class="text-green-500" />
+              <Copy v-else :size="16" />
+            </button>
+            <button
+              class="rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+              :title="t('revoke_link')"
+              @click="handleRevokeClick(file)"
+            >
+              <Trash2 :size="16" />
+            </button>
+          </div>
         </div>
 
         <!-- Link -->
-        <div class="flex items-center gap-1 overflow-hidden">
+        <div class="flex min-w-0 items-center gap-1">
           <a
             :href="getShareLink(file)"
             target="_blank"
-            class="flex items-center gap-1 truncate text-sm text-primary-600 hover:underline dark:text-primary-400"
+            class="flex min-w-0 items-center gap-1 truncate text-sm text-primary-600 hover:underline dark:text-primary-400"
           >
-            <ExternalLink :size="12" />
-            /s/{{ file.share_token?.slice(0, 8) }}...
+            <ExternalLink :size="12" class="shrink-0" />
+            <span class="truncate">/s/{{ file.share_token?.slice(0, 8) }}...</span>
           </a>
+          <span class="shrink-0 text-xs text-slate-400 sm:hidden">
+            · {{ file.share_views }} {{ t('view_count') }}
+          </span>
         </div>
 
-        <!-- Views -->
-        <span class="text-center text-sm text-slate-500">{{ file.share_views }}</span>
+        <!-- Views (desktop only) -->
+        <span class="hidden text-center text-sm text-slate-500 sm:block">{{ file.share_views }}</span>
 
-        <!-- Actions -->
-        <div class="flex items-center gap-1">
+        <!-- Actions (desktop only) -->
+        <div class="hidden items-center gap-1 sm:flex">
           <button
             class="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
             :title="t('copy_share_link')"

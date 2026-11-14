@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowDown,
@@ -16,7 +16,6 @@ import type { FileItem } from '@/shared/types'
 import { thumbUrl } from '../api/filesApi'
 import FileIcon from '@/shared/components/FileIcon.vue'
 import { kindOf } from '@/shared/utils/fileKind'
-import { useIsTouch } from '../composables/useTouchGestures'
 
 const props = defineProps<{
   files: FileItem[]
@@ -27,17 +26,20 @@ const props = defineProps<{
 const emit = defineEmits<{
   click: [file: FileItem, event: MouseEvent]
   dblclick: [file: FileItem]
+  /** Click vào tên/icon/thumbnail -> mở file (giống Google Drive). */
+  open: [file: FileItem]
+  /** Tích/bỏ tích checkbox — chọn nhiều không cần giữ Ctrl. */
+  toggle: [file: FileItem]
   contextMenu: [file: FileItem, event: MouseEvent]
   rename: [file: FileItem]
   delete: [file: FileItem]
   download: [file: FileItem]
   share: [file: FileItem]
+  /** Danh sách ĐÃ SẮP XẾP theo đúng thứ tự hiển thị — dùng cho Shift+click range. */
+  sorted: [files: FileItem[]]
 }>()
 
 const { t } = useI18n()
-
-// Trên thiết bị cảm ứng: tap 1 lần = mở (giống v1), desktop: double-click = mở.
-const isTouch = useIsTouch()
 
 // ──────────────────────────────────────────────
 // Sort
@@ -78,6 +80,10 @@ const sortedFiles = computed(() => {
 
   return list
 })
+
+// Báo danh sách đã sắp xếp lên view: Shift+click phải chọn đúng dải người dùng
+// đang nhìn thấy, trước đây view dùng `files.value` (chưa sort) nên chọn sai mục.
+watch(sortedFiles, (list) => emit('sorted', list), { immediate: true })
 
 // ──────────────────────────────────────────────
 // Helpers
@@ -146,6 +152,33 @@ function onRowClick(file: FileItem, e: MouseEvent) {
 
 function onRowDblClick(file: FileItem) {
   emit('dblclick', file)
+}
+
+/**
+ * Click vào TÊN file -> mở (giống Google Drive). Trên mobile cũng vậy, nên không
+ * cần phân biệt thiết bị ở đây.
+ */
+function onNameClick(file: FileItem, e: MouseEvent) {
+  // Ctrl/Shift nghĩa là người dùng muốn gộp vùng chọn, không phải mở.
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    emit('click', file, e)
+    return
+  }
+  e.stopPropagation()
+  openRow(file)
+}
+
+/**
+ * Click vào ICON/THUMBNAIL -> mở, giống vùng tên.
+ * Trên desktop trước đây icon chỉ để trang trí; Drive cho mở bằng thumbnail.
+ */
+function onIconClick(file: FileItem, e: MouseEvent) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    emit('click', file, e)
+    return
+  }
+  e.stopPropagation()
+  openRow(file)
 }
 
 function openRowMenu(file: FileItem, event: MouseEvent) {
@@ -255,17 +288,33 @@ function onContextAction(action: string) {
         class="group flex cursor-pointer items-center gap-2 rounded-xl px-2 py-2.5 transition-colors"
         :class="
           selectedIds.has(file.id)
-            ? 'bg-indigo-50/80 ring-1 ring-inset ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-400/20'
+            ? 'bg-primary-50/80 ring-1 ring-inset ring-primary-200 dark:bg-primary-500/10 dark:ring-primary-400/20'
             : 'hover:bg-slate-50 dark:hover:bg-white/[0.04]'
         "
         @click="onRowClick(file, $event)"
         @dblclick="onRowDblClick(file)"
         @contextmenu.prevent="openRowMenu(file, $event)"
       >
-        <!-- Icon or thumbnail: tren mobile tap vao day la mo (giong v1) -->
+        <!-- Checkbox: cách chọn rõ ràng, không cần phím như v1. Luôn hiện
+             (không chỉ khi hover) để biết mình đã chọn gì. -->
+        <label
+          class="flex w-8 shrink-0 cursor-pointer items-center justify-center max-sm:w-11"
+          @click.stop
+          @dblclick.stop
+        >
+          <input
+            type="checkbox"
+            class="h-4 w-4 cursor-pointer accent-primary-600 max-sm:h-5 max-sm:w-5"
+            :checked="selectedIds.has(file.id)"
+            :aria-label="file.filename"
+            @change="emit('toggle', file)"
+          />
+        </label>
+
+        <!-- Icon/thumbnail: click = MỞ (giống Google Drive grid, áp dụng cả list) -->
         <div
           class="flex w-10 shrink-0 justify-center"
-          @click.stop="isTouch && openRow(file)"
+          @click="onIconClick(file, $event)"
         >
           <img
             v-if="file.has_thumb && !file.is_folder"
@@ -277,10 +326,11 @@ function onContextAction(action: string) {
           <FileIcon v-else :folder="file.is_folder" :mime="file.mime_type" :filename="file.filename" />
         </div>
 
-        <!-- Name: 2 dòng trên mobile để phân biệt được hậu tố file -->
+        <!-- Name: 2 dòng trên mobile để phân biệt được hậu tố file.
+             Click vào tên = MỞ (giống Google Drive), KHÔNG phải chọn. -->
         <div
           class="flex min-w-0 flex-1 flex-col justify-center"
-          @click.stop="isTouch && openRow(file)"
+          @click="onNameClick(file, $event)"
         >
           <div class="flex min-w-0 items-center gap-1.5">
             <span
@@ -288,10 +338,10 @@ function onContextAction(action: string) {
             >
               {{ file.filename }}
             </span>
-            <Share2 v-if="file.share_token" :size="12" class="shrink-0 text-indigo-400" />
+            <Share2 v-if="file.share_token" :size="12" class="shrink-0 text-primary-400" />
             <span
               v-if="selectedIds.has(file.id)"
-              class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white"
+              class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary-600 text-white"
             >
               <Check :size="10" :stroke-width="3" />
             </span>

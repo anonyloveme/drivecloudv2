@@ -723,6 +723,7 @@
     "modified": "Дата изменения",
     "my_files": "Мои файлы",
     "n_selected": "Выбрано: {n}",
+    "select_all": "Выбрать всё",
     "name": "Имя",
     "new": "Создать",
     "new_folder": "Новая папка",
@@ -958,5 +959,12 @@
   "confirm_delete": "Удалить",
   "deleting": "Удаление...",
   "bot_deleted": "Бот {id} удалён",
-  "bot_not_found": "Бот не найден в пуле"
+  "bot_not_found": "Бот не найден в пуле",
+  "viewer": {
+    "loading_document": "Загрузка документа...",
+    "load_failed": "Не удалось отобразить документ",
+    "legacy_office_title": "Это старый формат Office",
+    "legacy_office_hint": "Файлы {ext} нужно преобразовать в новый формат (docx/xlsx/pptx) или скачать и открыть в Office.",
+    "download_to_view": "Скачать для просмотра"
+  }
 }

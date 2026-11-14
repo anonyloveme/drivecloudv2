@@ -23,6 +23,7 @@
     "folder": "Folder",
     "empty": "This folder is empty",
     "n_selected": "{n} selected",
+    "select_all": "Select all",
     "new_folder": "New Folder",
     "create_folder": "Create new folder",
     "folder_name_placeholder": "Enter folder name...",
@@ -510,5 +511,12 @@
   "confirm_delete": "Delete",
   "deleting": "Deleting...",
   "bot_deleted": "Bot {id} deleted",
-  "bot_not_found": "Bot not found in pool"
+  "bot_not_found": "Bot not found in pool",
+  "viewer": {
+    "loading_document": "Loading document...",
+    "load_failed": "Could not display this document",
+    "legacy_office_title": "This is an older Office format",
+    "legacy_office_hint": "{ext} files need to be converted to the newer format (docx/xlsx/pptx) — or download and open it in Office.",
+    "download_to_view": "Download to view"
+  }
 }

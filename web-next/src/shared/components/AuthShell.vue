@@ -20,10 +20,10 @@ const ThemeIcon = computed(() => (mode.value === 'system' ? Monitor : isDark.val
     class="app-bg relative flex min-h-screen flex-col overflow-hidden bg-[#f3f4fb] dark:bg-[#070b17]"
   >
     <div
-      class="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-indigo-400/20 blur-3xl"
+      class="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-primary-400/20 blur-3xl"
     />
     <div
-      class="pointer-events-none absolute -right-24 top-1/3 h-80 w-80 rounded-full bg-violet-400/15 blur-3xl"
+      class="pointer-events-none absolute -right-24 top-1/3 h-80 w-80 rounded-full bg-primary-400/15 blur-3xl"
     />
 
     <div class="relative flex flex-1 items-center justify-center px-4 py-10">
@@ -31,14 +31,14 @@ const ThemeIcon = computed(() => (mode.value === 'system' ? Monitor : isDark.val
         <div class="mb-6 flex items-center justify-between">
           <RouterLink to="/" class="flex items-center gap-3">
             <div
-              class="flex h-11 w-11 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-400 via-indigo-500 to-violet-600 shadow-lg shadow-indigo-900/30"
+              class="flex h-11 w-11 items-center justify-center rounded-2xl bg-linear-to-br from-primary-400 via-primary-500 to-primary-600 shadow-lg shadow-primary-900/30"
             >
               <Cloud :size="21" class="text-white" :stroke-width="2.2" />
             </div>
             <div>
               <p class="flex items-center gap-2 text-base font-extrabold tracking-tight">
                 Drive OS
-                <span class="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                <span class="rounded-md bg-primary-100 px-1.5 py-0.5 text-[10px] font-extrabold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">
                   V2
                 </span>
               </p>

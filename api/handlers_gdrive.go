@@ -65,7 +65,15 @@ func parseGDriveFolderID(input string) string {
 	if m := re.FindStringSubmatch(input); len(m) > 1 {
 		return m[1]
 	}
-	if regexp.MustCompile(`^[a-zA-Z0-9_-]{10,}$`).MatchString(input) {
+
+	// Chỉ nhận chuỗi là ID thuần khi nó KHÔNG trông giống URL. Trước đây
+	// "khong-phai-url" (14 ký tự) cũng được coi là ID hợp lệ, nên handler tạo
+	// task rồi để nó chết ngầm thay vì trả 400 ngay cho người dùng.
+	if strings.ContainsAny(input, ":/ ?#&=") {
+		return ""
+	}
+	// ID thật của Drive dài ~33-44 ký tự; đòi tối thiểu 20 để loại rác ngắn.
+	if regexp.MustCompile(`^[a-zA-Z0-9_-]{20,}$`).MatchString(input) {
 		return input
 	}
 	return ""

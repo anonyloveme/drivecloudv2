@@ -67,6 +67,28 @@ function handleFileDrop(files: File[]) {
   panelCollapsed.value = false
 }
 
+// ──────────────────────────────────────────────
+// Picker dùng chung
+// ──────────────────────────────────────────────
+// Panel upload và trang Files cùng mở hộp chọn tệp. Dùng một input ẩn ở đây
+// để panel vẫn thêm được tệp khi người dùng đang ở bất kỳ trang nào.
+const globalFileInput = ref<HTMLInputElement | null>(null)
+
+function openGlobalFilePicker() {
+  globalFileInput.value?.click()
+}
+
+function onGlobalFilesPicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  if (files.length) {
+    const w = window as unknown as Record<string, unknown>
+    queue.enqueueFiles(files, (w.__currentPath as string) || '/')
+    panelCollapsed.value = false
+  }
+  input.value = ''
+}
+
 provide('sidebarCollapsed', sidebarCollapsed)
 provide('wsConnected', connected)
 provide('uploadQueue', queue)
@@ -116,6 +138,15 @@ provide('taskUpdates', taskUpdates)
       v-if="queue.taskList.value.length > 0"
       :collapsed="panelCollapsed"
       @update:collapsed="panelCollapsed = $event"
+      @add-files="openGlobalFilePicker"
+    />
+
+    <input
+      ref="globalFileInput"
+      type="file"
+      multiple
+      class="hidden"
+      @change="onGlobalFilesPicked"
     />
 
     <!-- Duplicate upload resolver -->

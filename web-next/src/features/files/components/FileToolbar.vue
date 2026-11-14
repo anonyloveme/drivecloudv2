@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { Download, LayoutGrid, LayoutList, Search, Trash2, X } from '@lucide/vue'
+import { CheckSquare, Download, LayoutGrid, LayoutList, Search, Trash2, X } from '@lucide/vue'
 
 defineProps<{
   viewMode: 'list' | 'grid'
   selectedCount: number
   search: string
+  /** Số mục đang hiển thị — 0 thì ẩn nút "Chọn tất cả". */
+  totalCount: number
 }>()
 
 const emit = defineEmits<{
@@ -14,6 +16,7 @@ const emit = defineEmits<{
   downloadSelected: []
   deleteSelected: []
   clearSelection: []
+  selectAll: []
 }>()
 
 const { t } = useI18n()
@@ -23,7 +26,7 @@ const { t } = useI18n()
   <div class="flex w-full flex-wrap items-center gap-2">
     <!-- Bulk selection bar -->
     <template v-if="selectedCount > 0">
-      <span class="chip bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+      <span class="chip bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">
         {{ t('files.n_selected', { n: selectedCount }) }}
       </span>
       <button class="btn-soft !px-3 !py-1.5 text-xs" @click="emit('downloadSelected')">
@@ -64,6 +67,17 @@ const { t } = useI18n()
           <X :size="14" />
         </button>
       </div>
+
+      <!-- Chọn tất cả: v1 chỉ có tick từng ô, không có nút này -->
+      <button
+        v-if="totalCount > 0"
+        class="btn-soft !px-3 !py-1.5 text-xs"
+        :title="t('files.select_all')"
+        @click="emit('selectAll')"
+      >
+        <CheckSquare :size="14" />
+        <span class="hidden sm:inline">{{ t('files.select_all') }}</span>
+      </button>
     </template>
 
     <!-- View toggle -->
@@ -72,7 +86,7 @@ const { t } = useI18n()
         class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
         :class="
           viewMode === 'list'
-            ? 'bg-indigo-50 text-indigo-600 shadow-sm dark:bg-indigo-500/20 dark:text-indigo-300'
+            ? 'bg-primary-50 text-primary-600 shadow-sm dark:bg-primary-500/20 dark:text-primary-300'
             : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
         "
         :title="t('view_list')"
@@ -84,7 +98,7 @@ const { t } = useI18n()
         class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
         :class="
           viewMode === 'grid'
-            ? 'bg-indigo-50 text-indigo-600 shadow-sm dark:bg-indigo-500/20 dark:text-indigo-300'
+            ? 'bg-primary-50 text-primary-600 shadow-sm dark:bg-primary-500/20 dark:text-primary-300'
             : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
         "
         :title="t('view_grid')"

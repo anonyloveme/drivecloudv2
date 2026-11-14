@@ -94,7 +94,7 @@ async function handleCancelTask() {
           class="flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-bold transition-all"
           :class="
             activeTab === tab.key
-              ? 'bg-linear-to-r from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25'
+              ? 'bg-linear-to-r from-primary-500 to-primary-600 text-white shadow-md shadow-primary-500/25'
               : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700 dark:hover:bg-white/5 dark:hover:text-slate-200'
           "
           @click="activeTab = tab.key"

@@ -10,11 +10,9 @@ import {
   FolderOpen,
   FolderPlus,
   Globe2,
-  HardDrive,
   LayoutGrid,
   RefreshCw,
   Upload,
-  Files,
 } from '@lucide/vue'
 import {
   useFilesQuery,
@@ -32,13 +30,11 @@ import FileBreadcrumb from '../components/FileBreadcrumb.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import FileTable from '../components/FileTable.vue'
 import FileGrid from '../components/FileGrid.vue'
-import StoragePanel from '../components/StoragePanel.vue'
 import CreateFolderDialog from '../components/CreateFolderDialog.vue'
 import RenameDialog from '../components/RenameDialog.vue'
 import ConfirmDeleteDialog from '../components/ConfirmDeleteDialog.vue'
 import ShareDialog from '@/features/share/components/ShareDialog.vue'
 import FilePreviewModal from '@/features/media/components/FilePreviewModal.vue'
-import PageHero from '@/shared/components/PageHero.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -81,7 +77,12 @@ watch(viewMode, (v) => localStorage.setItem('fileViewMode', v))
 // ──────────────────────────────────────────────
 // Selection
 // ──────────────────────────────────────────────
-const selection = useFileSelection(() => files.value)
+// Thứ tự người dùng NHÌN THẤY (đã sort trong FileTable). Shift+click dựa vào đây;
+// dùng `files.value` (chưa sort) sẽ chọn lệch mục.
+const displayedFiles = ref<FileItem[]>([])
+const selection = useFileSelection(() =>
+  displayedFiles.value.length ? displayedFiles.value : visibleFiles.value,
+)
 
 watch(currentPath, () => {
   selection.clearSelection()
@@ -162,6 +163,43 @@ function handleDblClick(file: FileItem) {
   }
 }
 
+/** Chọn tất cả mục đang thấy (đã áp dụng tìm kiếm). */
+function handleSelectAll() {
+  selection.selectAll()
+}
+
+/**
+ * Click vùng trống trong khung danh sách -> bỏ chọn tất cả (giống Google Drive).
+ * Chỉ bỏ khi chính target là khung, không phải con của một dòng/tile.
+ */
+function handleBlankClick(e: MouseEvent) {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  if (e.target === el) selection.clearSelection()
+}
+
+/**
+ * Phím tắt toàn cục trên trang file: Ctrl/Cmd+A chọn hết, Esc bỏ chọn.
+ * Bỏ qua khi đang gõ trong ô nhập để không cướp phím của người dùng.
+ */
+function onKeydown(e: KeyboardEvent) {
+  const target = e.target as HTMLElement | null
+  const tag = target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault()
+    selection.selectAll()
+    return
+  }
+  if (e.key === 'Escape') {
+    selection.clearSelection()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+
 // ──────────────────────────────────────────────
 // Preview / download / share
 // ──────────────────────────────────────────────
@@ -227,6 +265,15 @@ const uploadQueue = useUploadQueue()
 const panelCollapsed = inject<Ref<boolean>>('uploadPanelCollapsed')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
+// The upload panel is docked to the bottom of the viewport. While it is open
+// the panel carries its own "add files" button, so the FAB hides instead of
+// floating on top of it — one entry point at a time, never overlapping.
+const showFab = computed(() => {
+  const hasTasks = uploadQueue.taskList.value.length > 0
+  const panelOpen = panelCollapsed ? panelCollapsed.value === false : false
+  return !(hasTasks && panelOpen)
+})
+
 function openFilePicker() {
   fileInputRef.value?.click()
 }
@@ -261,53 +308,70 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col gap-4 overflow-hidden p-4 md:p-6">
-    <!-- Hero -->
-    <PageHero
-      :title="t('files.my_files')"
-      :subtitle="t('files.my_files_desc')"
-      :icon="FolderOpen"
-      tone="indigo"
-      compact
-      class="shrink-0"
-    >
-      <template #stats>
-        <span class="chip-glass">
-          <Files :size="12" />
-          {{ files.length }} {{ t('items_suffix') }}
+  <div class="relative flex h-full flex-col gap-4 overflow-hidden p-4 md:p-6">
+    <!-- Header phẳng kiểu Google Drive: tiêu đề + hành động, không banner -->
+    <header class="flex shrink-0 flex-wrap items-center gap-2">
+      <div class="flex min-w-0 items-start gap-3">
+        <!-- Ô icon màu, đồng bộ với PageHero của các trang khác -->
+        <span
+          class="grid size-10 shrink-0 place-items-center rounded-xl bg-primary-50 text-primary-600 ring-1 ring-primary-100 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-500/25"
+        >
+          <FolderOpen :size="19" :stroke-width="2" />
         </span>
-        <span class="chip-glass">
-          <HardDrive :size="12" />
-          {{ formatBytes(storageUsed) }}
-        </span>
-        <span v-if="searchQuery" class="chip-glass">
-          {{ visibleFiles.length }} / {{ files.length }}
-        </span>
-      </template>
 
-      <template #actions>
-        <button class="btn-glass !py-2" @click="router.push('/remote')">
+        <div class="min-w-0">
+          <h1
+            class="truncate text-[22px] font-semibold leading-7 tracking-[-0.01em] text-slate-900 dark:text-white"
+          >
+            {{ t('files.my_files') }}
+          </h1>
+          <p class="mt-0.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
+            {{ files.length }} {{ t('items_suffix') }}
+            <span class="mx-1.5 text-slate-300">·</span>
+            {{ formatBytes(storageUsed) }}
+            <template v-if="searchQuery">
+              <span class="mx-1.5 text-slate-300">·</span>
+              {{ visibleFiles.length }} / {{ files.length }}
+            </template>
+          </p>
+        </div>
+      </div>
+
+      <div class="ml-auto flex items-center gap-2">
+        <button
+          class="hidden items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:flex dark:text-slate-300 dark:hover:bg-white/10"
+          :title="t('nav.remote_upload')"
+          @click="router.push('/remote')"
+        >
           <Globe2 :size="16" />
-          <span class="hidden sm:inline">{{ t('nav.remote_upload') }}</span>
-        </button>
-        <button class="btn-glass !py-2" @click="showCreateFolder = true">
-          <FolderPlus :size="16" />
-          <span class="hidden sm:inline">{{ t('files.new_folder') }}</span>
+          <span class="hidden md:inline">{{ t('nav.remote_upload') }}</span>
         </button>
         <button
-          class="btn !bg-white !py-2 !text-indigo-700 shadow-lg hover:!bg-indigo-50"
-          @click="openFilePicker"
+          class="hidden items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:flex dark:text-slate-300 dark:hover:bg-white/10"
+          :title="t('files.new_folder')"
+          @click="showCreateFolder = true"
         >
-          <Upload :size="16" />
-          {{ t('upload.action') }}
+          <FolderPlus :size="16" />
+          <span class="hidden md:inline">{{ t('files.new_folder') }}</span>
         </button>
-      </template>
-    </PageHero>
+      </div>
+    </header>
+
+    <!-- Nút Upload nổi (FAB) kiểu Google Drive -->
+    <!-- Nút Upload nổi (FAB) — absolute trong vùng danh sách để không đè footer -->
+    <button
+      v-if="showFab"
+      class="fab-upload fixed right-8 z-50 flex items-center gap-2 rounded-full bg-primary-600 px-5 py-3.5 text-sm font-semibold text-white shadow-[0_6px_20px_rgba(26,115,232,0.4)] transition hover:bg-primary-700 hover:shadow-[0_8px_26px_rgba(26,115,232,0.5)] active:scale-95"
+      @click="openFilePicker"
+    >
+      <Upload :size="18" />
+      {{ t('upload.action') }}
+    </button>
 
     <input ref="fileInputRef" type="file" multiple class="hidden" @change="handleFileInputChange" />
 
     <!-- Workspace -->
-    <div class="flex min-h-0 flex-1 gap-4">
+    <div class="flex min-h-0 flex-1">
       <section class="app-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <!-- Header -->
         <div class="flex flex-col gap-2.5 border-b border-slate-100 p-3 dark:border-white/10">
@@ -325,11 +389,13 @@ onUnmounted(() => {
             :view-mode="viewMode"
             :selected-count="selection.selectedCount.value"
             :search="searchQuery"
+            :total-count="visibleFiles.length"
             @update:view-mode="viewMode = $event"
             @update:search="searchQuery = $event"
             @download-selected="handleDownloadSelected"
             @delete-selected="handleDeleteSelected"
             @clear-selection="selection.clearSelection()"
+            @select-all="handleSelectAll"
           />
         </div>
 
@@ -351,7 +417,7 @@ onUnmounted(() => {
           class="flex flex-1 flex-col items-center justify-center gap-3 p-6"
         >
           <div
-            class="flex h-20 w-20 items-center justify-center rounded-3xl bg-linear-to-br from-indigo-50 to-violet-50 text-indigo-400 dark:from-indigo-500/10 dark:to-violet-500/5 dark:text-indigo-300"
+            class="flex h-20 w-20 items-center justify-center rounded-3xl bg-linear-to-br from-primary-50 to-primary-50 text-primary-400 dark:from-primary-500/10 dark:to-primary-500/5 dark:text-primary-300"
           >
             <component :is="searchQuery ? LayoutGrid : FolderOpen" :size="36" :stroke-width="1.6" />
           </div>
@@ -374,13 +440,16 @@ onUnmounted(() => {
         </div>
 
         <!-- Content -->
-        <div v-else class="min-h-0 flex-1 overflow-auto p-3">
+        <div v-else class="min-h-0 flex-1 overflow-auto p-3 pb-24" @click="handleBlankClick">
           <FileTable
             v-if="viewMode === 'list'"
             :files="visibleFiles"
             :selected-ids="selection.selectedIds.value"
             :is-loading="isLoading"
-            @click="(f, e) => selection.handleClick(f, e)"
+            @sorted="displayedFiles = $event"
+            @click="selection.handleClick"
+            @toggle="selection.toggle"
+            @open="handleDblClick"
             @dblclick="handleDblClick"
             @context-menu="(f, e) => selection.handleClick(f, e)"
             @rename="handleOpenRename"
@@ -393,7 +462,9 @@ onUnmounted(() => {
             :files="visibleFiles"
             :selected-ids="selection.selectedIds.value"
             :is-loading="isLoading"
-            @click="(f, e) => selection.handleClick(f, e)"
+            @click="selection.handleClick"
+            @toggle="selection.toggle"
+            @open="handleDblClick"
             @dblclick="handleDblClick"
             @context-menu="(f, e) => selection.handleClick(f, e)"
             @download="handleDownload"
@@ -403,17 +474,16 @@ onUnmounted(() => {
 
         <!-- Footer -->
         <div
-          class="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-2.5 text-[11px] font-bold text-slate-400 dark:border-white/10"
+          class="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-2.5 pr-32 text-[11px] font-semibold text-slate-500 sm:pr-36 dark:border-white/10 dark:text-slate-400"
         >
           <span>{{ visibleFiles.length }} {{ t('items_suffix') }}</span>
-          <span v-if="selection.selectedCount.value > 0" class="text-indigo-500 dark:text-indigo-300">
+          <span v-if="selection.selectedCount.value > 0" class="text-primary-500 dark:text-primary-300">
             {{ t('files.n_selected', { n: selection.selectedCount.value }) }}
           </span>
           <span v-else class="hidden sm:inline">{{ t('status_online') }}</span>
         </div>
       </section>
 
-      <StoragePanel :storage-used="storageUsed" :files="files" />
     </div>
 
     <!-- Dialogs -->

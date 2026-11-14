@@ -70,3 +70,18 @@ func getRequestOrigin(c *gin.Context) string {
 	}
 	return scheme + "://" + c.Request.Host
 }
+
+// needsFolderLookup reports whether a destination path must be verified to exist
+// as a folder before starting a background upload.
+//
+// The caller's own root already exists implicitly and has no files row of its
+// own, so it must be excluded: "/" for an admin, "/<username>" for a child
+// account. Testing a literal `dbPath != "/"` was wrong for children — their root
+// maps to "/<username>", so remote-upload into it returned 404 folder_not_found
+// while reading and creating folders there worked fine.
+func needsFolderLookup(dbPath, username string, isAdmin bool) bool {
+	if isAdmin {
+		return dbPath != "/"
+	}
+	return dbPath != "/" + username
+}

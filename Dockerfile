@@ -1,5 +1,24 @@
 # ============================================================
-# Stage 1: Build frontend assets + compile Go binary
+# Stage 1: Build the Vue 3 SPA (web-next)
+# ============================================================
+# main.go embeds `web-next/dist` via go:embed. `web-next/dist` is gitignored, so
+# the image MUST build it here — copying a stale directory from the host would
+# produce an image with an empty or outdated UI.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+
+WORKDIR /src
+
+# Dependency layer first so code edits do not invalidate the npm cache.
+COPY web-next/package.json web-next/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY web-next/ ./
+# `npm run build` runs `vue-tsc --noEmit && vite build` → type errors fail the image.
+RUN npm run build
+
+
+# ============================================================
+# Stage 2: Compile the Go binary for the target architecture
 # ============================================================
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder
 
@@ -7,26 +26,16 @@ ARG TARGETARCH
 ARG BUILDPLATFORM
 WORKDIR /app
 
-# Install curl, unzip, and Bun for frontend
-RUN apt-get update && apt-get install -y ca-certificates curl unzip && \
-    curl -fsSL https://bun.sh/install | bash && \
-    mv /root/.bun/bin/bun /usr/local/bin/bun && \
-    rm -rf /var/lib/apt/lists/*
-
-# Download dependencies first (cache layer)
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy source code
 COPY . .
 
-# Fetch frontend submodule if building from a git clone
-RUN if [ -d .git ]; then git submodule update --init --recursive; else echo "Not a git repository, skipping submodule init"; fi
+# Replace the (gitignored, host-built) dist with the freshly built SPA so the
+# go:embed directive has real files to embed.
+RUN rm -rf web-next/dist
+COPY --from=web /src/dist ./web-next/dist
 
-# Build frontend (Tailwind + bundle assets via bun)
-RUN cd web && sed -i 's/\r$//' build-frontend.sh && bash build-frontend.sh
-
-# Build Go binary for TARGET architecture
 ARG VERSION=dev
 ARG DEFAULT_API_ID="0"
 ARG DEFAULT_API_HASH=""
@@ -38,8 +47,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build \
 # Create data directory and set permissions for the nonroot user (UID 65532)
 RUN mkdir -p /app/data && chown 65532:65532 /app/data
 
+
 # ============================================================
-# Stage 2: Minimal runtime image
+# Stage 3: Minimal runtime image
 # ============================================================
 # Pin alpine major.minor for reproducible builds. Bump deliberately.
 FROM alpine:3.21
@@ -61,7 +71,9 @@ RUN apk add --no-cache ca-certificates tzdata ffmpeg python3 aria2 wget nodejs \
     && install -m 0755 /tmp/yt-dlp /usr/local/bin/yt-dlp \
     && rm -f /tmp/yt-dlp /tmp/yt-dlp.sha256
 
-# Set default environment variables for external tools
+# Point the app at the bundled tools. tgclient passes cfg.FFMPEGPath to yt-dlp as
+# --ffmpeg-location, so these paths are the single source of truth; without them
+# the features stay "disabled" and the endpoints answer 503.
 ENV TORRENT_PATH=/usr/bin/aria2c
 ENV YTDLP_PATH=/usr/local/bin/yt-dlp
 ENV FFMPEG_PATH=/usr/bin/ffmpeg

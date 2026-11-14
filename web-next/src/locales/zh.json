@@ -723,6 +723,7 @@
     "modified": "修改日期",
     "my_files": "我的文件",
     "n_selected": "已选择 {n} 项",
+    "select_all": "全选",
     "name": "名称",
     "new": "新建",
     "new_folder": "新建文件夹",
@@ -958,5 +959,12 @@
   "confirm_delete": "删除",
   "deleting": "正在删除...",
   "bot_deleted": "机器人 {id} 已删除",
-  "bot_not_found": "池中未找到机器人"
+  "bot_not_found": "池中未找到机器人",
+  "viewer": {
+    "loading_document": "正在加载文档...",
+    "load_failed": "无法显示此文档",
+    "legacy_office_title": "这是较旧的 Office 格式",
+    "legacy_office_hint": "{ext} 文件需要转换为较新的格式 (docx/xlsx/pptx)，或下载后用 Office 打开。",
+    "download_to_view": "下载查看"
+  }
 }

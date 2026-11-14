@@ -337,18 +337,27 @@ async function rehydrate(): Promise<void> {
       // Chỉ rehydrate tasks đang active (không done/error/cancelled)
       if (['done', 'error', 'cancelled'].includes(status.status)) continue
 
+      // A task can finish between the API snapshot and this loop; the phase the
+      // server reports is authoritative, so trust it before falling back to
+      // the raw status.
+      const serverPhase = status.phase ?? ''
+      if (['done', 'error', 'cancelled'].includes(serverPhase)) continue
+
+      const isProcessing =
+        status.status === 'telegram' ||
+        status.status === 'processing' ||
+        serverPhase === 'telegram_upload' ||
+        serverPhase === 'processing'
+
       tasks.set(taskId, {
         taskId,
         file: new File([], status.filename ?? 'unknown'), // placeholder — không có file object gốc
         filename: status.filename ?? 'unknown',
         path: '/', // không biết path chính xác
         overwrite: false,
-        phase:
-          status.status === 'telegram' || status.status === 'processing'
-            ? 'processing'
-            : 'uploading',
+        phase: isProcessing ? 'processing' : 'uploading',
         phaseAProgress: status.percent ?? 0,
-        phaseBProgress: status.status === 'telegram' ? (status.percent ?? 0) : 0,
+        phaseBProgress: isProcessing ? (status.percent ?? 0) : 0,
         speed: status.speed ?? 0,
         eta: status.eta ?? 0,
         currentChunk: 0,

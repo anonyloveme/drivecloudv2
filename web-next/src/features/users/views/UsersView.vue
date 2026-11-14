@@ -197,7 +197,7 @@ function formatDate(dateStr: string): string {
         class="m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
       >
         <div
-          class="mb-1 grid items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700"
+          class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 sm:grid"
           style="grid-template-columns: 1fr 140px 100px 100px 80px"
         >
           <span>{{ t('username') }}</span>
@@ -215,17 +215,41 @@ function formatDate(dateStr: string): string {
           />
         </div>
 
+        <!-- Rows: stacked cards on mobile (fixed columns would overflow a phone), grid on sm+ -->
         <div
           v-for="user in users"
           :key="user.id"
-          class="group grid items-center gap-2 rounded-lg px-3 py-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+          class="group flex flex-col gap-1.5 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 sm:grid sm:items-center sm:gap-2 sm:py-2.5"
           style="grid-template-columns: 1fr 140px 100px 100px 80px"
         >
-          <span class="text-sm font-medium">{{ user.username }}</span>
-          <span class="text-sm text-slate-500">{{ formatDate(user.created_at) }}</span>
-          <span class="text-center text-sm text-slate-500">{{ user.file_count }}</span>
-          <span class="text-center text-sm text-slate-500">{{ formatBytes(user.total_size) }}</span>
-          <div class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          <div class="flex min-w-0 items-center gap-2">
+            <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ user.username }}</span>
+            <!-- Actions stay reachable on touch: hover-only reveal never fires there -->
+            <div class="flex shrink-0 items-center gap-1 sm:hidden">
+              <button
+                class="rounded-md p-2 text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+                :title="t('reset_password')"
+                @click="handleResetPassword(user)"
+              >
+                <RotateCcw :size="16" />
+              </button>
+              <button
+                class="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
+                :title="t('delete')"
+                @click="handleDelete(user)"
+              >
+                <Trash2 :size="16" />
+              </button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 sm:contents">
+            <span class="sm:text-sm">{{ formatDate(user.created_at) }}</span>
+            <span class="sm:text-center sm:text-sm">{{ user.file_count }} {{ t('items_suffix') }}</span>
+            <span class="sm:text-center sm:text-sm">{{ formatBytes(user.total_size) }}</span>
+          </div>
+          <div
+            class="hidden items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 sm:flex"
+          >
             <button
               class="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
               :title="t('reset_password')"

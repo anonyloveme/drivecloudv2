@@ -723,6 +723,7 @@
     "modified": "កាលបរិច្ឆេទកែប្រែ",
     "my_files": "ឯកសាររបស់ខ្ញុំ",
     "n_selected": "{n} បានជ្រើស",
+    "select_all": "ជ្រើសទាំងអស់",
     "name": "ឈ្មោះ",
     "new": "ថ្មី",
     "new_folder": "ថតថ្មី",
@@ -958,5 +959,12 @@
   "confirm_delete": "លុប",
   "deleting": "កំពុងលុប...",
   "bot_deleted": "បានលុប bot {id}",
-  "bot_not_found": "រកមិនឃើញ bot"
+  "bot_not_found": "រកមិនឃើញ bot",
+  "viewer": {
+    "loading_document": "កំពុងផ្ទុកឯកសារ...",
+    "load_failed": "មិនអាចបង្ហាញឯកសារនេះបានទេ",
+    "legacy_office_title": "នេះជាទម្រង់ Office ចាស់",
+    "legacy_office_hint": "ឯកសារ {ext} ត្រូវបំប្លែងទៅជាទម្រង់ថ្មី (docx/xlsx/pptx) — ឬទាញយក ហើយបើកជាមួយ Office។",
+    "download_to_view": "ទាញយកដើម្បីមើល"
+  }
 }

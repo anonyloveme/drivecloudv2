@@ -47,10 +47,18 @@ func IsSocialMediaURL(rawURL string) bool {
 	return false
 }
 
+// cgnatNet is RFC 6598 carrier-grade NAT space (100.64.0.0/10). Go's
+// net.IP.IsPrivate only covers RFC1918 and RFC4193, so this range slipped
+// through. It matters here because Tailscale/ZeroTier hand out addresses from
+// 100.64.0.0/10, so an unblocked URL like http://100.95.223.70:8091/ would let
+// a remote-upload request reach the app itself or another tailnet host.
+var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
 // IsUnsafeIP reports whether an IP is loopback, link-local, multicast,
-// unspecified or RFC1918/RFC4193 private. Centralized so the dial-time check
-// in SafeHTTPClient and the pre-flight check in IsPrivateIP agree, and so
-// callers that build their own dialer can defend against DNS rebinding too.
+// unspecified, RFC1918/RFC4193 private, or RFC6598 CGNAT. Centralized so the
+// dial-time check in SafeHTTPClient and the pre-flight check in IsPrivateIP
+// agree, and so callers that build their own dialer can defend against DNS
+// rebinding too.
 func IsUnsafeIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -61,7 +69,8 @@ func IsUnsafeIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() ||
 		ip.IsMulticast() ||
 		ip.IsUnspecified() ||
-		ip.IsPrivate()
+		ip.IsPrivate() ||
+		cgnatNet.Contains(ip)
 }
 
 // SafeDialContext returns a DialContext function that re-resolves the host at

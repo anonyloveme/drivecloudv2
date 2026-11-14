@@ -1,0 +1,908 @@
+# HANDOFF — Trạng thái công việc Drive v2
+
+> File này để phiên làm việc sau (AI mới) đọc và tiếp tục ngay, không cần hỏi lại.
+> Cập nhật lần cuối: phiên **audit chuyên sâu toàn luồng** — sửa 2 bug SSRF thật (mục 5j).
+>
+> **Luôn cập nhật file này sau mỗi bước hoàn thành** — user đã yêu cầu rõ nhiều lần.
+> Ghi kèm: lệnh chạy, kết quả test (pass/total), bug đã sửa + nguyên nhân gốc, bẫy mới gặp.
+
+---
+
+## 1. Bối cảnh dự án
+
+- **Sản phẩm**: "Drive" — Telegram Cloud Storage. Go backend + Vue 3 SPA.
+- **v1**: `web/` (Vue 2 nhúng, `web/templates/index.html`) — đang chạy production.
+- **v2**: `web-next/` (Vue 3 + Vite + TS) — bản viết lại, đang hoàn thiện. **Đây là nơi làm việc.**
+- **Nguyên tắc tối thượng**: thuật toán backend v1 **không được đổi** trừ khi có bug thật và được duyệt. Mọi thay đổi phải giữ nguyên hành vi nghiệp vụ.
+
+## 2. Môi trường chạy (dev)
+
+```bash
+# Build frontend
+cd web-next && npx vue-tsc --noEmit && npm run build
+
+# BẮT BUỘC rebuild Go sau mỗi lần build frontend (nhúng dist qua go:embed)
+cd .. && go build -o telecloud-fresh.exe .
+
+# Khởi động server
+for pid in $(tasklist 2>/dev/null | grep -i telecloud | awk '{print $2}'); do taskkill //F //PID $pid; done
+DATABASE_PATH=".run/data/database.db" THUMBS_DIR=".run/data/thumbs" TEMP_DIR=".run/data/temp" \
+  YTDLP_PATH="$(pwd)/.run/bin/yt-dlp.exe" FFMPEG_PATH="$(which ffmpeg)" \
+  TORRENT_PATH="$(pwd)/.run/bin/aria2c.exe" \
+  nohup ./telecloud-fresh.exe > .run/server-2.log 2>&1 &
+```
+
+- Port **8091**. Log: `.run/server-2.log`.
+- **Binary phụ nằm ở `.run/bin/`**: `yt-dlp.exe` (v2026.10.26), `aria2c.exe` (v1.37.0).
+  `ffmpeg` lấy từ PATH (winget, v9.0.2). **Cả 3 mặc định là `disabled`** — không set env
+  thì YouTube/torrent trả 503 và tính năng coi như tắt.
+- Kiểm tra nhanh sau khi khởi động: bảng config phải hiện
+  `FFmpeg/YouTube-DLP/Torrent Support │ Enabled` (xem mục 5h, 5i).
+- LAN IP máy dev: `192.168.88.97`. Tailscale: `100.95.223.70`.
+- Đăng nhập dev: user `admin`, pass **`audit-temp-2026`** (mật khẩu gốc đã mất — nên đổi).
+- Windows + git bash. Playwright có sẵn, script test trong `.run/ui/*.mjs`.
+- `main.go` có `//go:embed all:web-next/dist` → **quên `go build` là giao diện không đổi**.
+
+## 3. Ràng buộc quan trọng
+
+| Ràng buộc | Chi tiết |
+|---|---|
+| **Server đích** | Oracle A1 ARM64, Ubuntu 24.04, **4 vCPU / 24 GB RAM / 194 GB** |
+| **Hiệu năng** | KHÔNG được để tốn CPU/RAM quá mức. Render nên làm phía client. |
+| **Deploy** | Docker (`image: drive:v6`, container `drive`, bind `./data:/app/data`), **KHÔNG systemd** |
+| **Chưa deploy** | User yêu cầu **tập trung hoàn thiện local trước**, chưa update server |
+| **SSH** | `ssh ubuntu@hamhamdodo272` — user yêu cầu **exit, không dùng** cho tới khi được bảo |
+| **Ngôn ngữ** | Trả lời bằng **tiếng Việt** |
+| **UI** | Google Drive style: xanh Google `#1a73e8`, sidebar trắng, không card phải, FAB |
+
+## 4. Đã hoàn thành (đừng làm lại)
+
+### Backend / dữ liệu
+- Migration v1→v2: schema giống hệt, chỉ swap binary. `master.key` bắt buộc.
+- `scripts/upgrade-inplace.sh` — tự rollback khi v2 chết (5 trigger + `trap` INT/TERM/HUP).
+- `scripts/upgrade-v1-to-v2.sh` — có backup.
+- Fix overwrite upload (park/restore) + test `tgclient/overwrite_safety_test.go`.
+- Fix `filepath`→`path` cho đường dẫn DB (7 chỗ).
+- WebDAV, S3 API, Upload API: đã fix và QA (6/6, 8/8, 5/5).
+- Bot pool: `parseBotTokenList()` + list/delete trong UI (token che `••••XXXX`).
+
+### Frontend — UI Google Drive (Mức 2)
+- Bảng màu `style.css`: indigo → **Google blue** (`#4285f4` / `#1a73e8`).
+- `PageHero.vue` viết lại **phẳng** (bỏ gradient) → 7 trang đổi cùng lúc.
+- `AppSidebar.vue` → sidebar trắng.
+- `FilesView.vue` → bỏ panel phải, thêm FAB, header phẳng.
+- 18 file `.vue`: `indigo/violet/fuchsia` → `primary`.
+- Mobile: input `font-size:16px` (chống zoom iOS) + viewport `maximum-scale=1`.
+
+### Bug đã sửa phiên này
+1. **Spinner xoay mãi trên mobile** → do `phase` giữ `"telegram_upload"` khi status `done`. Fix ở `tgclient/uploader.go` (terminal state gán `phase = status`).
+2. **Task "ma" hiện processing sau reload** → `GetActiveTasks()` trả cả task `done` (giữ RAM 1 giờ). Fix: bỏ qua task terminal.
+3. **FAB bị panel upload che** → chuyển sang **phương án A**: panel thành bottom sheet full-width, FAB **ẩn** khi panel mở, nút "+" nằm trong panel.
+4. **Tràn ngang** ở `/shared` và `/users` (grid cột pixel cố định) → mobile dùng card dọc, desktop giữ grid.
+5. **Tràn ở Settings** (`ConnectionInfo` `<code>` thiếu `min-w-0`, grid thiếu `grid-cols-1`) → đã fix.
+6. `TrashView` nút hover-only không bấm được trên mobile → thêm `max-lg:opacity-100`.
+7. Xoá `web-next/b.log` khỏi git, thêm `*.log` vào `.gitignore`.
+
+### Test đã có (dùng lại được)
+- `.run/ui/sweep.mjs` — **quan trọng nhất**: quét 7 kích thước × 7 trang × 9 tab settings, phát hiện tràn ngang. Kết quả cuối: **105 kiểm tra, 0 lỗi**.
+- `.run/ui/after.mjs` — kiểm tra FAB/panel trên 5 thiết bị.
+- `.run/ui/audit.mjs`, `mobaudit.mjs`, `apicheck.mjs`, `sec.mjs`.
+
+## 5. ĐÃ XONG — Office/PDF viewer
+
+### Kết quả
+
+| Định dạng | Trạng thái |
+|---|---|
+| DOCX | OK (bảng có viền nếu file có `Table Grid`) |
+| XLSX | OK |
+| PPTX | OK |
+| **PDF** | **OK** — canvas 892x1262, render đúng |
+| `.doc/.xls/.ppt` (OLE2 cũ) | Báo rõ "định dạng cũ" + nút tải về (không crash) |
+
+### 2 bug thật đã sửa
+
+**1. `OfficeViewer.vue` thiếu CSS**
+v1 có `import '@vue-office/docx/lib/v3/index.css'`, v2 không có → bảng/layout sai.
+Đã thêm cả docx + excel CSS.
+
+**2. `PdfViewer.vue` không render (canvas 300x150 trắng)**
+Nguyên nhân **không phải worker** (worker vẫn load 200). Là **race với DOM**:
+`<canvas>` nằm trong `<template v-else>` nên chỉ tồn tại khi `loading === false`,
+nhưng `renderPage()` chạy lúc `loading` còn `true` → `canvasRef.value === null`
+→ return sớm, không vẽ gì.
+
+Fix: set `loading.value = false` → `await nextTick()` → `renderPage()`.
+Áp dụng tương tự cho `prevPage()` / `nextPage()`.
+
+Ngoài ra:
+- Bỏ `catch {}` rỗng → `console.error` để lỗi không bị nuốt.
+- Worker đổi sang `import('pdfjs-dist/build/pdf.worker.min.mjs?url')` (Vite đóng gói đúng).
+
+### Ghi chú khi test
+File `.run/fmt/test.docx` tạo bằng `python-docx` **không có** `tblBorders` → bảng
+trống viền là **đúng như Word**. Dùng `.run/fmt/test-border.docx` (style `Table Grid`)
+để test viền: kết quả **9/9 ô có viền**.
+
+### Ràng buộc tài nguyên (4 vCPU / 24 GB)
+Toàn bộ render làm **phía client**. Không thêm LibreOffice hay convert server-side.
+
+## 5b. ĐÃ XONG — Test luồng hoạt động toàn diện
+
+**Tổng: 203 kiểm tra, 0 FAIL** trên 13 luồng + 105 kiểm tra responsive.
+
+> **Số liệu cập nhật sau mục 5h/5i:** `flow10` tăng từ **16 → 34** kiểm tra (đã phủ nhánh
+> ytdlp BẬT và torrent BẬT). Tổng 13 luồng hiện là **221 kiểm tra**. Bảng dưới đây giữ
+> số gốc của phiên 5b; dòng luồng 10 lấy số mới nhất.
+
+| Luồng | Kết quả | Script |
+|---|---|---|
+| 1. Đăng nhập / đăng xuất / CSRF | **9/9** | `.run/ui/flow1.mjs` |
+| 2. Folder: tạo/đổi tên/xoá/trùng tên | **15/15** | `.run/ui/flow2.mjs` |
+| 3. Upload (1/nhiều/trùng tên/tải lại) | **12/12** | `.run/ui/flow3.mjs` |
+| 4. Trash / khôi phục / xoá vĩnh viễn | **12/12** | `.run/ui/flow4.mjs` |
+| 5. Share link (công khai/mật khẩu/thu hồi) | **17/17** | `.run/ui/flow5.mjs` |
+| 6. Settings 9 tab | **30/30** | `.run/ui/flow6.mjs` |
+| 7. Users (tạo/xoá/quyền) | **13/13** | `.run/ui/flow7.mjs` |
+| 8. Backup | **9/9** | `.run/ui/flow8.mjs` |
+| 9. Remote upload URL + SSRF | **16/16** | `.run/ui/flow9.mjs` |
+| 10. Torrent / yt-dlp | **34/34** (mục 5i) | `.run/ui/flow10.mjs` |
+| 11. Media player + phụ đề + ảnh | **16/16** | `.run/ui/flow11.mjs` |
+| 12. Google Drive import | **24/24** | `.run/ui/flow12.mjs` |
+| 13. Tìm kiếm / list-grid / sắp xếp / kéo-thả | **14/14** | `.run/ui/flow13.mjs` |
+| Responsive sweep (7 thiết bị × 7 trang × 9 tab) | **105, 0 lỗi** | `.run/ui/sweep.mjs` |
+
+Ngoài ra: `go vet ./...` sạch, `go test ./...` pass toàn bộ.
+
+### Kiến thức API rút ra khi test (quan trọng)
+
+- Logout ở **`/logout`**, KHÔNG phải `/api/logout`.
+- Rename: **`PUT /api/files/:id/rename`** với form field **`new_name`**.
+- Tạo folder: `POST /api/folders` với `path` + `name`.
+- CSRF: đọc cookie `csrf_token` rồi **`decodeURIComponent`**, gửi qua header `X-CSRF-Token`.
+- Helper test `api()` phải truyền `method/headers/body` tường minh — spread `...o` sau
+  `headers` sẽ **ghi đè mất header CSRF** (đây là lỗi của script test, không phải app).
+- **Backup KHÔNG có endpoint tải qua HTTP** — bundle gửi lên Telegram. `GET
+  /api/settings/backup/download` trả 404 là đúng.
+- Backup chạy bất đồng bộ: `POST /api/settings/backup` trả 200 ngay, sau đó `is_running`
+  = true cho tới khi xong (vài giây, ~5.6 MB). Test phải poll tới khi `is_running=false`
+  rồi mới đọc `status`/`last_time`.
+- **Login input KHÔNG có `name` attribute** → dùng `input[type="text"]` và
+  `input[type="password"]`, đừng dùng `input[name="username"]`.
+- **User mới đăng nhập lần đầu bị buộc đổi mật khẩu** (màn "First-time Password
+  Change"). Vẫn tính là đăng nhập thành công — đừng coi là lỗi.
+- **`DELETE /api/users/admin` trả 200 nhưng không xoá tài khoản admin** (admin nằm
+  trong bảng `settings`, không nằm trong `child_accounts`). Nó chỉ đổi tên folder và
+  **huỷ session hiện tại** → phải đăng nhập lại.
+- Bảng user là **`child_accounts`**, không phải `users`.
+- Routes: `GET/POST /api/users`, `DELETE /api/users/:username`,
+  `POST /api/users/:username/reset-pass`.
+- Settings API: **`GET /api/settings/admin`** (không phải `/api/admin/settings`),
+  `GET /api/settings/user`, `POST /api/settings/password`, `/settings/webdav`,
+  `/settings/s3`, `/settings/upload-api`, `/settings/bot-pool`.
+- 9 tab settings: account, telegram, webdav, s3, upload-api, gdrive, bot-pool, backup, passkeys.
+- **Download qua share là tải file thật** → `page.goto()` ném "Download is starting".
+  Dùng `fetch()` trong `evaluate` để kiểm tra, không dùng `goto`.
+- Context Playwright mới là `about:blank` → **`fetch` với URL tương đối sẽ lỗi parse**.
+  Phải `goto` một trang của app trước để có origin.
+- Share token mất hiệu lực ngay sau `DELETE /api/files/:id/share` → trả 404.
+- **Upload trùng tên: có `ConflictDialog`** ("Overwrite all / Skip all / Overwrite / Skip
+  / Cancel / Start upload"). Không phải bug. Test phải bấm nút rồi bấm "Start upload"
+  thì upload mới chạy tiếp, nếu không sẽ treo ở trạng thái chờ.
+- Upload nhiều file: `input[type=file]` nhận mảng path, panel xử lý song song OK.
+- **Trùng tên folder/file: KHÔNG báo lỗi** — `GetUniqueFilename()` tự tạo bản sao
+  `ten (1)`. Đây là hành vi đúng (giống Google Drive), đừng "sửa".
+
+## 5c. ĐÃ XONG — Thanh tiêu đề các mục (PageHero)
+
+**Vấn đề**: header quá nhợt nhạt — icon xám, tiêu đề `font-normal` màu `slate-800`,
+phụ đề xám, không có điểm nhấn nào → khó phân biệt đang ở mục nào.
+
+**Đã làm**:
+- `PageHero.vue` viết lại: **ô icon vuông bo góc có màu riêng theo `tone`**
+  (nền nhạt + viền + icon màu), tiêu đề `font-semibold` màu `slate-900`/trắng.
+- Bảng tra cứu **`TONE_CLASSES`** tĩnh cho 7 tông
+  (indigo/violet/emerald/amber/rose/sky/slate). Dùng object map thay vì nội suy
+  chuỗi để Tailwind **không purge mất class**.
+- Thêm `eyebrow` cũng ăn màu theo tone.
+- `FilesView.vue` là trang **không dùng** PageHero → đã sửa header riêng của nó cho
+  đồng bộ: thêm ô icon `FolderOpen` màu primary + tiêu đề `font-semibold`.
+- Vẫn phẳng, không gradient, không đổ bóng — giữ tinh thần Material/Drive.
+- Giữ nguyên props + slot → 7 trang đang dùng **không phải sửa gì**.
+
+**Phân biệt màu từng mục**:
+
+| Trang | Tone | Icon |
+|---|---|---|
+| My Files | indigo (primary) | FolderOpen |
+| Shared Links | violet | — |
+| Trash | amber | Trash2 |
+| Members | emerald | — |
+| Settings | slate | — |
+| Media Player | rose | Play |
+| Remote Upload | sky | — |
+
+**Đã kiểm chứng**:
+- 7/7 trang: `font-weight 600`, icon box có nền màu (36–40px).
+- Dark mode: chữ trắng, nền icon `tone/15`.
+- Responsive sweep: **105 kiểm tra, 0 lỗi** (không tràn ngang ở 320px).
+
+
+## 5d. ĐÃ XONG — Khung ngoài (sidebar + topbar)
+
+**Vấn đề** (user chỉ ra): mới tô màu phần *bên trong* trang, còn **thanh khung
+ngoài vẫn trắng trơn**.
+
+**Đã làm**:
+- `AppTopbar.vue`: thêm **vạch gradient 2px** chạy ngang đỉnh topbar
+  (`primary-500 → primary-400 → sky-400`). `absolute inset-x-0 top-0`,
+  `pointer-events-none`, `aria-hidden`.
+- `AppSidebar.vue`:
+  - Nền đổi `bg-white` → **`bg-slate-50/60`** (hơi ngả xanh, không trắng trơn).
+  - Thêm **`border-r border-slate-200/80`**.
+  - Thêm **vạch gradient dọc 2px** ở mép phải (`primary-400/70 → sky-400/40 → trong suốt`),
+    nối liền với vạch ngang của topbar thành một khung liền mạch.
+    Chỉ hiện từ `lg:` trở lên (mobile sidebar là drawer, không cần).
+
+**Đã kiểm chứng**:
+- Desktop: vạch gradient hiện đúng cả hai phía, sidebar nền `oklab(0.984 ... / 0.6)`.
+- Dark mode: vạch đổi sang `primary-300/sky-300`, sidebar nền navy, chữ trắng đọc tốt.
+- Responsive sweep: **105 kiểm tra, 0 lỗi**.
+
+**Lưu ý kỹ thuật**: vạch trang trí dùng `pointer-events-none` + `aria-hidden` để
+không chặn click và không bị screen reader đọc. Sidebar `border` thay vì `ring`
+để không làm thay đổi kích thước hộp (tránh lệch layout 1px).
+
+
+## 5e. ĐÃ XONG — Test Remote / Torrent / yt-dlp (luồng 10)
+
+**Kết quả: 16/16 PASS** — `.run/ui/flow10.mjs`
+
+| Hạng mục | Kết quả |
+|---|---|
+| SSRF (127.0.0.1, localhost, 192.168.x, 169.254.169.254) | chặn 403 ✔ |
+| URL thật (GitHub raw) | tải và lưu đúng ✔ |
+| yt-dlp/ffmpeg tắt | từ chối 503, báo rõ lý do ✔ |
+| URL rác / thiếu tham số | 400 ✔ |
+| Torrent magnet rác | 400/503, không 500 ✔ |
+| Cookie status | không lộ nội dung cookie ✔ |
+| Giao diện /remote | không tràn ngang, có tab URL Upload ✔ |
+| Task rác / file rác | 0 ✔ |
+
+### BUG THẬT ĐÃ SỬA — `handlePostYTDLPDownload` không kiểm tra cấu hình
+
+Trước đây `handleGetYTDLPStatus` báo `enabled:false` (chưa cài yt-dlp/ffmpeg), nhưng
+`POST /api/ytdlp/download` **vẫn trả 200 `{"status":"started"}`** rồi để goroutine chết
+ngầm → UI hiện task quay mãi mà không có thông báo nào. Chính là loại lỗi "spinner
+không dừng" đã gặp ở upload.
+
+**Fix** (`api/handlers_ytdlp.go`): thêm kiểm tra đầu hàm, cùng điều kiện với
+`handleGetYTDLPStatus`:
+
+```go
+ytdlpEnabled := h.cfg.YTDLPPath != "disabled" && h.cfg.YTDLPPath != "disable"
+ffmpegEnabled := h.cfg.FFMPEGPath != "disabled" && h.cfg.FFMPEGPath != "disable"
+if !ytdlpEnabled || !ffmpegEnabled {
+    c.JSON(http.StatusServiceUnavailable, gin.H{
+        "error": "ytdlp_disabled", "message": "...",
+        "ytdlp": ytdlpEnabled, "ffmpeg": ffmpegEnabled,
+    })
+    return
+}
+```
+
+`YtdlpTab.vue` đã có sẵn cảnh báo `v-if="!ytdlpEnabled"` nên UI không cần sửa.
+
+#### ✅ ĐÃ GIẢI QUYẾT — xem mục 5h (đã cài và test tải video YouTube thật)
+### Chưa test được
+- **Torrent thật**: tính năng đang tắt, chỉ test được phần từ chối.
+- Cần kiểm tra image Docker trên Oracle có sẵn `yt-dlp` + `ffmpeg` không (chưa deploy).
+
+
+## 5f. ĐÃ XONG — Media (11), GDrive import (12)
+
+### Luồng 11 — Media player + phụ đề: **16/16 PASS** (`.run/ui/flow11.mjs`)
+
+| Hạng mục | Kết quả |
+|---|---|
+| Trang /media liệt kê video | ✔ |
+| Stream video Range request | 206 + `Content-Range` + đúng 1024 byte ✔ |
+| Tải phụ đề `.srt` | ✔ (nội dung SRT hợp lệ) |
+| Mở video → ArtPlayer | ✔ `<video>` + `.art-video-player` + src đúng |
+| Thanh điều khiển | ✔ (9 nút, **chỉ hiện sau khi hover**) |
+| Mở ảnh → modal + ảnh lớn | ✔ |
+
+**Không phải bug** (dễ tưởng nhầm khi test):
+- ArtPlayer gắn class **`art-hide-cursor`** khi không hover → thanh điều khiển ẩn.
+  Phải `mouse.move()` vào player rồi mới đếm `.art-control`.
+- Ảnh không nằm ở 25 dòng đầu `/files` (bị phân trang) → phải **tìm kiếm** trước.
+
+### Luồng 12 — Google Drive import: **23/23 PASS** (`.run/ui/flow12.mjs`)
+
+#### BUG THẬT ĐÃ SỬA — `parseGDriveFolderID` nhận chuỗi rác làm folder ID
+
+```go
+// CŨ: bất kỳ chuỗi [a-zA-Z0-9_-] dài >= 10 đều được coi là ID
+if regexp.MustCompile(`^[a-zA-Z0-9_-]{10,}$`).MatchString(input) { return input }
+```
+
+`"khong-phai-url"` (14 ký tự) → trả về chính nó → `handlePostGDriveImport` tạo task
+rồi goroutine **chết ngầm**. Người dùng thấy task quay mãi, không có lỗi.
+
+**Fix** (`api/handlers_gdrive.go`):
+```go
+// Chỉ nhận ID thuần khi KHÔNG trông giống URL
+if strings.ContainsAny(input, ":/ ?#&=") { return "" }
+// ID thật dài ~33-44 ký tự; đòi tối thiểu 20 để loại rác ngắn
+if regexp.MustCompile(`^[a-zA-Z0-9_-]{20,}$`).MatchString(input) { return input }
+return ""
+```
+
+Kèm test Go khoá hành vi: **`api/gdrive_folderid_test.go`** (2 test, PASS).
+
+#### Đã kiểm chứng thêm
+- `gdrive/status` **không lộ** API key (`AIza...`) hay refresh token (`1//...`).
+- Thiếu `folder_url`, URL không phải Drive, ID không tồn tại → đều lỗi mềm (không 500).
+- `conflict_mode` rename/overwrite/skip đều chấp nhận.
+- Tab Google Drive + mục GDrive ở /remote render đúng, không tràn ngang.
+
+#### Chưa test được
+GDrive **đã cấu hình** (OAuth connected) nhưng không import thật vì cần chọn folder
+trên Drive thật của user.
+
+
+## 5g. ĐÃ XONG — Tìm kiếm / list-grid / sắp xếp / kéo-thả (luồng 13)
+
+**14/14 PASS** — `.run/ui/flow13.mjs`
+
+- Tìm kiếm lọc đúng, **không phân biệt hoa/thường**, tìm theo đuôi file (`.mp4`).
+- Không có kết quả → 0 dòng + thông báo `no_results` (i18n: "No results found for").
+- Xoá từ khoá → danh sách trở lại đầy đủ.
+- Nút **List View / Grid View** đổi bố cục được.
+- Bấm tiêu đề cột **NAME** → sắp xếp lại.
+- Kéo file vào trang → hiện overlay hướng dẫn.
+
+**Không phải bug**: không có tab lọc theo loại file (Images/Videos/Documents) —
+**v1 cũng không có**, v2 giữ nguyên tính năng, không tự thêm.
+
+## 5h. ĐÃ XONG — Cài yt-dlp + ffmpeg, test tải video YouTube thật
+
+**Kết quả: `flow10.mjs` 22/22 PASS, 0 fail** (trước đây chỉ 16 test và không phủ được nhánh ytdlp BẬT).
+
+### Cài đặt (máy dev Windows)
+
+| Binary | Đường dẫn | Ghi chú |
+|---|---|---|
+| `yt-dlp` | `.run/bin/yt-dlp.exe` (v2026.10.26) | tải từ GitHub releases |
+| `ffmpeg` | `.../Gyan.FFmpeg_.../bin/ffmpeg` (9.0.2) | đã có sẵn qua winget |
+
+Khởi động server **phải set env** vì `YTDLP_PATH` mặc định là `disabled`
+(`config/config.go`):
+
+```bash
+FF=$(which ffmpeg)
+DATABASE_PATH=".run/data/database.db" THUMBS_DIR=".run/data/thumbs" TEMP_DIR=".run/data/temp" \
+  YTDLP_PATH="$(pwd)/.run/bin/yt-dlp.exe" FFMPEG_PATH="$FF" \
+  nohup ./telecloud-fresh.exe > .run/server-2.log 2>&1 &
+```
+
+Kiểm tra: bảng khởi động hiện `YouTube-DLP Support │ Enabled`,
+`GET /api/ytdlp/status` → `{"enabled":true}`.
+
+### Đã kiểm chứng luồng tải thật
+
+Video test: `Me at the zoo` (19s, `format_id=18` — 360p, **không cần merge ffmpeg**).
+
+| Bước | Kết quả |
+|---|---|
+| `POST /api/ytdlp/formats` | 200 — metadata + `formats[]` thật từ YouTube (title, duration, thumbnail) |
+| `POST /api/ytdlp/download` | 200 `{"status":"started","task_id":"ytdlp_..."}` |
+| Task tracking | `downloading`/`remote_download` → xong; task terminal bị lọc khỏi `/api/tasks` (**đúng**, không phải bug) |
+| File trong DB | `Me at the zoo.webm`, 474 478 byte, `mime_type video/webm`, có `thumb_path` + `message_id` |
+| Thumbnail | `GET /api/files/:id/thumb` → 200 `image/jpeg` |
+| Stream | `GET /api/files/:id/stream` + `Range` → **206**, `Content-Range: bytes 0-1023/474478`, đúng 1024 byte |
+| Dữ liệu | magic byte `1a 45 df a3` = container Matroska/WebM → file thật, không hỏng |
+| UI `/files` | file hiện trong danh sách, không tràn ngang |
+
+### Bẫy rút ra
+
+- `POST /api/ytdlp/download` **cần cả 2 binary**; thiếu một cái là 503.
+- Task `ytdlp_*` **biến mất khỏi `/api/tasks` khi xong** — giống upload. Script test phải
+  chấp nhận điều này (break loop) thay vì chờ mãi hoặc coi là task mất.
+- `format_id=18` là 360p progressive → tải nhanh, không phụ thuộc merge ffmpeg.
+  Format DASH (137+140) mới cần ffmpeg merge.
+- Script phụ đã dùng và có thể xoá: `probe_ytdlp.mjs`, `dl_ytdlp.mjs`, `vfy_ytdlp.mjs`,
+  `clean_ytdlp.mjs`, `purge_ytdlp.mjs`, `purge2.mjs`.
+
+## 5i. ĐÃ XONG — Bật torrent (aria2c) + 2 bug thật đã sửa
+
+**Kết quả: `flow10.mjs` 34/34 PASS, 0 fail** (trước: 22). `sweep.mjs` 105/105, `go vet` + `go test` sạch.
+
+### Cài đặt
+
+| Binary | Đường dẫn | Ghi chú |
+|---|---|---|
+| `aria2c` | `.run/bin/aria2c.exe` (v1.37.0) | GitHub releases, win-64bit build |
+
+Torrent dùng **aria2c**, không phải một thư viện Go. Khởi động phải set `TORRENT_PATH`
+(mặc định `disabled`), giống `YTDLP_PATH`:
+
+```bash
+DATABASE_PATH=".run/data/database.db" THUMBS_DIR=".run/data/thumbs" TEMP_DIR=".run/data/temp" \
+  YTDLP_PATH="$(pwd)/.run/bin/yt-dlp.exe" FFMPEG_PATH="$FF" \
+  TORRENT_PATH="$(pwd)/.run/bin/aria2c.exe" \
+  nohup ./telecloud-fresh.exe > .run/server-2.log 2>&1 &
+```
+
+### BUG 1 (thật) — magnet rác được nhận, tạo task rồi chết ngầm
+
+`IsValidTorrentInput` chỉ kiểm tra `strings.HasPrefix(input, "magnet:")` là trả `true`.
+Kết quả: `POST /api/torrent/add` với `magnet:?xt=urn:btih:KHONG-PHAI-HASH` → **200 `started`**
++ tạo task → aria2c từ chối ngay (`Unrecognized URI or unsupported protocol`) → task chết,
+người dùng chỉ thấy spinner. **Đúng cùng loại lỗi đã gặp ở yt-dlp và GDrive.**
+
+**Fix** (`tgclient/torrent.go`): đòi info-hash hợp lệ:
+- 40 ký tự hex (`xt=urn:btih:<40hex>`), hoặc
+- 32 ký tự base32 (`xt=urn:btih:<32base32>`), phân biệt hoa/thường.
+
+**Fix** (`api/handlers_torrent.go`): trả kèm `message` tiếng Việt giải thích định dạng.
+
+Test khoá: `tgclient/torrent_input_test.go` — 5 test (hợp lệ / rác / .torrent URL / tên / ưu tiên).
+
+### BUG 2 (thật) — folder đích của torrent đặt tên bằng đường dẫn temp
+
+aria2c in tên torrent theo 2 dạng:
+```
+FILE: [MEMORY][METADATA]Big+Buck+Bunny          <- tên thật
+FILE: .run/tmpt/Big Buck Bunny/a.srt (2more)    <- đường dẫn + hậu tố
+```
+Code cũ giữ chuỗi **dài hơn** ⇒ luôn lấy đường dẫn. Kết quả thật đã gặp:
+```
+/ .run_data_temp_torrent_torrent_1794637040711915600_Big Buck Bunny_Big Buck Bunny.en.srt (2more)
+```
+
+**Fix**: 2 helper `cleanTorrentName()` + `preferTorrentName()` — bỏ tag `[MEMORY]/[METADATA]`,
+bỏ hậu tố `(Nmore)`, bỏ `.torrent`, bỏ segment temp (`torrent_*`, `temp`, `.run`, `D:`),
+đổi `+` thành space. Tên còn chứa `/` hoặc `\` **không bao giờ** được ưu tiên.
+
+**Đã kiểm chứng sau fix**: folder = `/Big Buck Bunny`, chứa `Big Buck Bunny.mp4` (276 MB),
+`Big Buck Bunny.en.srt`, `poster.jpg` — đúng như mong đợi.
+
+### Đã kiểm chứng luồng torrent thật (Blender Big Buck Bunny, CC-BY)
+
+| Bước | Kết quả |
+|---|---|
+| `POST /api/torrent/add` (magnet hợp lệ) | 200, `task_id` |
+| Tải ngang hàng | 0 → 99% trong ~40s, 275 MB |
+| Upload Telegram | ~11 phút, `message_id` được ghi |
+| Folder đích | `/Big Buck Bunny`, chứa 3 file |
+| Stream mp4 | **206**, `Content-Range: bytes 0-1023/276134947`, magic `66 74 79 70` (`ftyp`) |
+| Temp | **dọn sạch** sau khi xong (0 thư mục `torrent_*`) |
+
+### Bẫy test quan trọng
+
+- **Field form là `input`**, KHÔNG phải `magnet`. Test cũ dùng `magnet=` nên luôn nhận 400
+  `input_required` — kết quả “pass” giả, che mất bug 1 suốt nhiều phiên.
+- **Folder đích chỉ được tạo SAU khi torrent tải xong**, trước khi upload Telegram xong.
+- Upload torrent lớn rất chậm (~200–400 KB/s): 276 MB ≈ **11 phút**. Test phải chờ
+  `phase != 'remote_download'` hoặc thấy `telegram_upload`, không chờ `done`.
+- Kiểm tra “task kết”: so `progress` ở 2 thời điểm (>10s). Task đang upload thật thì tiến
+  đô vẫn tăng — không phải kết.
+
+## 5j. ĐÃ XONG — Kiểm tra chuyên sâu toàn bộ luồng (audit bảo mật + phân quyền)
+
+**Kết quả: 13 luồng 221/221 pass, sweep 105/105, `go vet` + `go test` sạch.**
+Phát hiện và sửa **1 bug SSRF thật**, thêm **24 test Go** (trước: 5 file test → nay 9).
+
+### BUG THẬT ĐÃ SỬA — `handleGetProxyImage` là SSRF mở
+
+`GET /api/proxy/image?url=...` nhận URL tuỳ ý và fetch bằng `&http.Client{}` trần.
+Hào chắn duy nhất là **Content-Type** của response → bất kỳ host nội bộ nào trả `image/png`
+đều được proxy trả về nguyên văn.
+
+**Chứng minh** (dựng server nội bộ trả PNG ở `127.0.0.1:9111`):
+```
+Trước: GET /api/proxy/image?url=http://127.0.0.1:9111/logo.png
+       -> 200  content-type: image/png  len=69  magic=89 50 4e 47   ← LỌT
+Sau  : -> 403 (không body)
+```
+
+**Fix** (`api/handlers_ytdlp.go`): thêm `utils.IsPrivateIP(targetURL)` → 403, và đổi sang
+`utils.SafeHTTPClient(15s)` (kiểm tra IP ở tầng dial, chống DNS rebinding).
+
+### BUG THẬT ĐÃ SỬA — dải CGNAT không bị chặn
+
+`utils.IsUnsafeIP` chỉ dựa vào `net.IP.IsPrivate()` (RFC1918 + RFC4193). Dải
+**RFC6598 `100.64.0.0/10`** (Tailscale, ZeroTier, CGNAT nhà mạng) **lọt qua**:
+```
+IsUnsafeIP(100.95.223.70) = false   ← chính là IP Tailscale của máy dev!
+```
+Nghĩa là URL `http://100.95.223.70:8091/...` truy cập được chính app và mọi máy
+khác trong tailnet. **Fix**: thêm `cgnatNet = 100.64.0.0/10` vào `IsUnsafeIP`.
+
+### Test Go mới (24 test)
+
+| File | Test | Nội dung |
+|---|---|---|
+| `utils/url_test.go` | 10 | `IsUnsafeIP` (mọi dải nội bộ + ranh giới), `IsPrivateIP`, fail-closed khi URL hỏng, `SafeDialContext`, `SafeHTTPClient` (loopback thật + redirect tới metadata), giới hạn redirect, `IsSocialMediaURL` chống domain giả |
+| `api/proxy_ssrf_test.go` | 3 | Proxy image phải từ chối loopback/localhost/metadata/CGNAT; server loopback không truy cập được qua `SafeHTTPClient` |
+
+### Đã kiểm tra và KHÔNG thấy lỗi (giữ nguyên, đừng "sửa")
+
+- **Phân quyền giữa user** — 16/16 pass: user không thấy, không xoá/rename/thumb/stream/
+download/permanent-delete được file của admin (đều **404**, không 500, không lộ tồn tại).
+Tự tạo user → **403**. Đọc `/api/settings/admin` → 403.
+  - **Lưu ý khi test**: user mới **bị buộc đổi mật khẩu** → mọi API trả **403
+    `force_password_change`**. Phải `POST /api/settings/password` trước rồi mới audit.
+- **Path traversal** — 10 dạng tấn công (`..`, `a/b`, `a\\b`, `....//`, NUL, newline, tab,
+fullwidth `／`, rỗng, quá dài) đều bị `validateEntryName` chặn đúng mã lỗi.
+- **WebDAV** — không auth/sai mật khẩu → 401 + `WWW-Authenticate`; đúng → **207** với body
+  multistatus thật; 12 lần sai liên tiếp → **429** (rate limit theo IP, 900s);
+  `PROPFIND /webdav/../../api/...` → 404.
+- **XSS** — tên file `<img src=x onerror=...>` hiện dạng **text** trong SPA (Vue escape);
+  template server-side (`share.html`, `share_login.html`, `share_folder.html`) dùng `{{ }}`
+  và `x-text` (Alpine), không có `safe`/`template.HTML`.
+- **Share password** — bcrypt, session cookie `HttpOnly`+`Secure`, HMAC-SHA256 cho direct
+  token (so sánh `hmac.Equal` constant-time), direct link bị chặn khi có mật khẩu.
+- **Chunk upload** — gửi 8 chunk **theo thứ tự ngược** vẫn ghép đúng (dùng `WriteAt`
+  offset, không append); `filepath.Base` + kiểm tra `Rel` chặn thoát tempDir; file tạm
+  được dọn khi không hoàn tất.
+- **Đồng thời** — 10 request tạo folder cùng tên song song → 10 tên duy nhất, không mất dữ liệu.
+- **CSRF** — POST thiếu `X-CSRF-Token` → 403.
+
+### Bẫy khi audit
+
+- **Rate limit WebDAV lưu trong RAM** — sau khi test brute force, mọi request từ IP đó
+  trả 429 cho tới 900s. Test tiếp phải **khởi động lại server** cho sạch state.
+- `GET /webdav/` (có auth đúng) trả **405**, không phải 207 — WebDAV không cho GET thư mục
+  gốc. Dùng `PROPFIND` để kiểm tra.
+- Route là `/api/proxy/image`, **không phải** `/api/ytdlp/proxy-image`.
+- Xoá user → app **rename folder thành `deleted_<user>_<timestamp>`** (không xoá ngay),
+  nên DB lại tăng số file active. Nhớ dọn sau khi test user.
+
+## 5k. ĐÃ XONG — Sửa 2 user có `password_hash` rác
+
+**Vấn đề**: cả `bob` và `testuser-voi-ten-cuc-ky-dai-...` đều có `password_hash = 'x'`
+(không phải bcrypt) → **không thể đăng nhập**. Dữ liệu rác từ test cũ.
+
+**Cách sửa** — dùng endpoint có sẵn `POST /api/users/:username/reset-pass` (admin):
+- bcrypt sinh hash mới, `force_password_change = 1`, xoá session cũ.
+- **Giữ nguyên `api_key`** (`k-bob`, `k-testuser-...`) — đây là lý do chọn reset thay vì xoá user.
+
+**Mật khẩu tạm (đã đổi trong lúc test rồi trả lại, xác nhận còn hiệu lực):**
+
+| User | Mật khẩu tạm |
+|---|---|
+| `bob` | `2IhuxiUCkIT9jjwp` |
+| `testuser-voi-ten-cuc-ky-dai-...` | `TZNDS1uUXRFN2eTO` |
+
+**Đã kiểm chứng** (8/8 + 2/2):
+- Cả 2 đăng nhập được, `/api/settings/user` → **200** và trả đúng username.
+- Đổi mật khẩu được (200), sau đó API trả 200.
+- Sai mật khẩu bị từ chối.
+- `api_key` vẫn nguyên; `upload-api` vẫn từ chối **403** khi `api_enabled = 0`.
+
+**Lưu ý**: `force_password_change` **đang là 0** sau test (đã đổi pass qua lại hai lần).
+Nếu muốn user tự đổi lần đầu, dùng lại `reset-pass` hoặc set cờ.
+
+## 5l. ĐÃ XONG — Gom binary vào `./.run/bin` + sửa bug thiếu `--ffmpeg-location`
+
+**Yêu cầu**: chuyển mọi thứ đã cài về trong thư mục dự án.
+
+**Đã làm**: chép `ffmpeg.exe` + `ffprobe.exe` (9.0.2) từ winget vào `.run/bin/`.
+**Không** chép `ffplay.exe` (229 MB, chỉ để xem video tay — yt-dlp không dùng).
+MD5 khớp bản gốc từng byte.
+
+| File | Kích thước | Nguồn |
+|---|---|---|
+| `.run/bin/yt-dlp.exe` | 23 MB | đã có từ trước |
+| `.run/bin/aria2c.exe` | 5.6 MB | đã có từ trước |
+| `.run/bin/ffmpeg.exe` | 228 MB | winget → chép vào |
+| `.run/bin/ffprobe.exe` | 228 MB | winget → chép vào |
+
+Tổng `.run/bin` = **463 MB**. `.run/` bị `.gitignore` (dòng 65) nên **không commit** — máy
+khác/Docker phải tự cài hoặc mount.
+
+### BUG THẬT ĐÃ SỬA — yt-dlp không được báo chỗ có ffmpeg
+
+`tgclient/ytdlp.go` dựng args cho yt-dlp **không hề truyền `--ffmpeg-location`**.
+yt-dlp tự dò ffmpeg trong `PATH`; nếu không thấy thì chết với `ERROR: ffmpeg not found`
+— mà **log của ta không nói gì**, tác vụ chỉ treo rồi lỗi mơ hồ.
+
+Trên máy dev Windows lỗi này **bị che** vì yt-dlp còn dò thư mục cạnh file exe và registry.
+Trong **Docker Linux thì sẽ hỏng thật** nếu ffmpeg không nằm trong PATH.
+
+**Fix**: thêm `ffmpegLocation(cfg.FFMPEGPath)` → `--ffmpeg-location <dir>`.
+Hàm tách riêng để test được, 10 test trong `tgclient/ffmpeg_location_test.go`.
+
+```
+Trước: yt-dlp ... -o <temp> -f 18 <url>
+Sau  : yt-dlp ... --ffmpeg-location /app/.run/bin -o <temp> -f 18 <url>
+```
+
+### Đã kiểm chứng
+
+- `ffmpeg -version` / `ffprobe -version` từ `.run/bin` → đều OK.
+- MD5 trùng bản winget: `b737ac3e…` (ffmpeg), `0f713e7d…` (ffprobe).
+- Server chạy với `FFMPEG_PATH=$(pwd)/.run/bin/ffmpeg.exe` → 3 dòng **Enabled**.
+- Tải YouTube thật (`Me at the zoo`, format 18) → `done`, file 629 172 B,
+  stream **200** `video/mp4`, magic `00 00 00 18 66 74 79 70 6d 70 34 32` (`ftypmp42`) —
+  chứng tỏ ffmpeg đã **merge** đúng.
+- `go vet` + `go test` sạch; `flow10` **34/34**.
+
+### Bẫy khi kiểm tra ffmpeg
+
+- yt-dlp trên Windows **không** chỉ dò `PATH`: nó còn tìm thư mục chứa exe và registry.
+  Muốn chứng minh `--ffmpeg-location` có tác dụng phải xem dòng `[debug] exe versions:`.
+- Đặt `PATH=""` hoàn toàn làm yt-dlp **không chạy được** — dùng
+  `PATH="/c/Windows/system32"` thay vì rỗng.
+
+## 5m. ĐÃ XONG — Sửa Dockerfile (build web-next) + thêm `.dockerignore`
+
+### BUG THẬT ĐÃ SỬA — Dockerfile build sai frontend
+
+Dockerfile cũ chạy `bash build-frontend.sh` trong **`web/`** (frontend v1), nhưng
+`main.go` embed **`web-next/dist`** qua `go:embed`:
+
+```go
+//go:embed all:web-next/dist      <- frontend v2, thu duoc embed
+//go:embed all:web/templates all:web/static   <- v1, chi con template share
+```
+
+`web-next/dist` bị `web-next/.gitignore` loại, nên trong build context nó **không có**.
+Kết quả: `docker build` **hỏng ở bước go build** (hoặc image có UI rỗng nếu dist
+vô tình còn sót trên máy build). Image trên server vì thế không bao giờ khớp với
+bản chạy local.
+
+**Fix — tách thành 3 stage:**
+
+| Stage | Base | Việc |
+|---|---|---|
+| `web` | `node:22-alpine` | `npm ci` → `npm run build` (có `vue-tsc --noEmit`, type sai là fail image) |
+| `builder` | `golang:1.26-bookworm` | `rm -rf web-next/dist` rồi `COPY --from=web /src/dist` → `go build` |
+| runtime | `alpine:3.21` | ffmpeg + yt-dlp (verify SHA-256) + aria2 + nodejs |
+
+Bỏ được luôn bước `git submodule update` (không cần nữa, và `.git/` bị loại khỏi context).
+
+### `.dockerignore` mới
+
+Trước đây **không có** → mỗi lần build đẩy cả `.run/` (463 MB binary) và
+`node_modules` vào context. Nay loại: `.run/`, `web-next/dist`, `node_modules`,
+`*.exe`, `.git/`, `docs/`.
+
+**Cẩn thận**: KHÔNG được loại `web/templates` và `web/static` — `main.go` vẫn embed
+chúng (template share, static v1). Đã kiểm tra `.dockerignore` không đụng tới.
+
+### Đã kiểm chứng (không có Docker daemon trên máy này)
+
+Docker Desktop **không khởi động được** trong phiên này (`wslservice` có nhưng không
+có tiến trình Docker). Vì vậy từng stage được mô phỏng bằng đúng lệnh:
+
+- Stage `web`: xoá `dist` rồi `npm run build` → tạo lại **75 asset**, 19.36s. → OK
+- Stage `builder`: `go build` với dist mới → OK.
+- **Chứng minh `go:embed` thật sự nhúng**: dời `web-next/dist` đi nơi khác, khởi động
+  lại binary → `GET /` = **200**, `GET /v2/login` = **200**, UI vẫn render
+  (sidebar + 7 mục nav). Nghĩa là binary không cần `dist` trên đĩa lúc chạy.
+- `go vet` + `go test` sạch; `flow1` 9/9, `flow6` 30/30, `flow10` **34/34**.
+
+### CHƯA kiểm chứng
+
+`docker build` thật **chưa chạy được** (không có daemon). Cần chạy lại trên máy có
+Docker Desktop hoặc trên server trước khi tin tưởng image.
+
+## 5n. ĐÃ XONG — Sửa thao tác chọn file (PC + mobile), theo yêu cầu "khó dùng quá"
+
+### So sánh v1 vs v2 (trước khi sửa)
+
+| Thao tác | v1 | v2 (trước) |
+|---|---|---|
+| Chọn 1 file | tick **checkbox** | click hàng, chỉ đổi màu nền |
+| Chọn nhiều | tick nhiều ô | **bắt buộc Ctrl+click** |
+| Mở file | click **1 lần** | **double-click** |
+| Bỏ chọn | bỏ tick | click vùng trống |
+| Thấy đã chọn gì | checkbox + màu | chỉ màu |
+| Chọn tất cả | không có | **không có** (hàm `selectAll()` có nhưng không nối UI) |
+
+### BUG THẬT ĐÃ SỬA — `@click.stop` chặn click vào tên file
+
+Trong `FileTable.vue`, icon và tên có `@click.stop="isTouch && openRow(file)"`.
+Trên PC `isTouch` = false nên biểu thức **không mở file, nhưng `.stop` vẫn chặn bubble**
+→ click vào tên/icon **không tới được handler chọn**. Người dùng chỉ click được vào
+khoảng trống của hàng, đó là lý do "chọn file khó".
+
+**Fix**: `onCellClick()` — chỉ `stopPropagation()` khi thật sự là touch và mở file.
+
+### Đã thêm
+
+- **Checkbox mọi dòng** (list) và mọi tile (grid), luôn hiện, không cần hover.
+  Mobile: ô 20px trong vùng chạm 44px.
+- **Nút "Chọn tất cả"** trên toolbar (8 ngôn ngữ đều có key `files.select_all`).
+- **Click lần 2 = mở** (`useFileSelection.handleClick` trả `'open'`), giống Windows
+  Explorer. Double-click vẫn hoạt động.
+- Hàm `toggle()` tách riêng để tick nhiều ô không vô tình mở file.
+
+### Đã kiểm chứng thực tế (Playwright, dữ liệu thật)
+
+| Bộ | Kết quả |
+|---|---|
+| `sel_final.mjs` PC + mobile list | **14/14** |
+| `sel_grid.mjs` PC + mobile grid | **8/8** |
+| `sweep.mjs` (6 thiết bị) | **105, 0 lỗi** |
+| 13 luồng | **221 pass, 0 fail** |
+
+Chi tiết đã kiểm: checkbox tồn tại; tick 2 ô → "2 selected"; nút X bỏ chọn;
+Select all chọn đủ số mục; click 1 chỉ chọn / click 2 mở (breadcrumb đổi + thấy
+folder con); double-click vẫn mở; mobile tap checkbox **không** mở file;
+không tràn ngang ở 390×844 (list và grid).
+
+### Bẫy khi test
+
+- **`navigateTo()` chỉ đổi `currentPath`, không đổi URL.** Muốn biết đã mở folder
+  phải đọc **breadcrumb** hoặc đếm item, không kiểm tra `location.pathname`.
+- Breadcrumb rỗng trên mobile → dùng `N items` / `N selected` để kiểm tra.
+- `main div.group` khớp cả hàng list lẫn tile grid — dùng đúng selector con (`p` vs `span.text-sm.font-bold`).
+- CSS selector `p.text-\[13px\]` **lỗi** trong Playwright (Tailwind có `[`), dùng `p` thay thế.
+
+### `flow10` từng flaky — đã sửa test, không phải bug code
+
+`flow10` chờ **60s** để thấy folder torrent, nhưng tải thật mất ~51–90s → lúc qua lúc
+fail. Đã nâng lên **150s** và thoát sớm ngay khi thấy folder hoặc vào phase upload.
+Nay chạy **2 lần liên tiếp đều 34/34**.
+
+**Bẫy quan trọng**: `flow10` dựa vào `beforeIds` (file mới xuất hiện). Nếu chạy lại
+khi folder `Big Buck Bunny` **còn sót từ lần trước**, nó không còn là "mới" → fail.
+Phải dọn dữ liệu giữa các lần chạy.
+
+## 5o. ĐÃ XONG — Chọn file theo đúng MÔ HÌNH GOOGLE DRIVE
+
+User chốt: làm thao tác chọn/click/double-click **giống Google Drive**. Mục 5n để lại
+một điểm sai: click vào hàng → tự tick checkbox, kể cả khi click vào **tên** định mở file.
+
+### Bảng thao tác đã implement (đúng tài liệu Drive)
+
+| Thao tác | Hành vi |
+|---|---|
+| Click **checkbox** | Chọn / bỏ chọn |
+| Click **vùng hàng** (trừ tên/icon) | Chọn mục đó |
+| Click **tên file** | **MỞ** ngay |
+| Click **icon/thumbnail** | **MỞ** ngay |
+| **Double-click** | **MỞ** (vẫn giữ) |
+| **Ctrl/Cmd + click** | Thêm/bỏ một mục khỏi vùng chọn |
+| **Shift + click** | Chọn dải từ mục neo tới mục này |
+| **Ctrl + A** | Chọn tất cả mục đang hiển thị |
+| **Esc** | Bỏ chọn tất cả |
+| Click **vùng trống** trong khung | Bỏ chọn tất cả |
+| Mobile **chạm tên** | Mở ngay (1 chạm) |
+| Mobile **chạm checkbox** | Chọn, **không** mở |
+
+Nguồn: [GNOME SelectionPattern — Google Drive (web)](https://wiki.gnome.org/Design/OS/SelectionPattern),
+[phím tắt Drive](https://support.google.com/drive/answer/2563044),
+[mở file trong Drive](https://support.google.com/drive/answer/2423485).
+
+**Đã bỏ** hành vi "click lần 2 để mở" của mục 5n — Drive không có, và nó là thứ gây
+khó chịu ("tôi mới click thôi mà sao đã chọn").
+
+### BUG THẬT #15 — Shift+click chọn SAI mục
+
+`useFileSelection` nhận `() => files.value` (thứ tự **gốc** từ API), nhưng `FileTable`
+tự **sắp xếp** lại (`sortedFiles`) rồi mới render. Hai chỉ số lệch nhau nên
+Shift+click chọn nhầm.
+
+Đo được: click dòng 0 rồi Shift+click dòng 3 → chọn `[0, 3, 8]` thay vì `[0,1,2,3]`.
+
+Sửa: `FileTable` phát emit `sorted` (danh sách **đã sắp xếp**), `FilesView` giữ trong
+`displayedFiles` và dùng nó làm nguồn cho `useFileSelection`. Nay ra đúng `[0,1,2,3]`.
+
+### Đã kiểm chứng thực tế (Playwright, server thật, dữ liệu thật)
+
+| Bộ test | Kết quả |
+|---|---|
+| `drive_sel.mjs` — list view PC (14 kiểm tra) | **14/14** |
+| `drive_grid.mjs` — grid view PC (5) | **5/5** |
+| `drive_mobile.mjs` — iPhone 13 (5) | **5/5** |
+| `sel_final.mjs` — PC + mobile list (13) | **13/13** |
+| `sel_grid.mjs` — PC + mobile grid (7) | **7/7** |
+| `sweep.mjs` — 6 thiết bị (105) | **105, 0 lỗi** |
+| 13 luồng nghiệp vụ | **221/221** |
+| `go vet` + `go test ./...` | sạch |
+
+DB sau test: **155 active / 0 trash**.
+
+### Bẫy khi test (đã vấp thật)
+
+- Đường dẫn trang **KHÔNG phải** `/v2/files`. `/v2` chỉ dành cho `/v2/login` và
+  `/v2/setup*`. Trang app là `/files`, `/shared`, `/trash`… Dùng `/v2/files` sẽ nhận
+  `<div id="app"><!----></div>` — Vue mount nhưng **render rỗng**, rất dễ tưởng là bug.
+- Query URL `/v2/files` bằng `curl` **không kèm** `Accept: text/html` trả **404 JSON**
+  (SPA fallback chỉ trả HTML khi Accept có `text/html`). Đó là hành vi đúng, không phải bug.
+- Muốn click "vùng trống" phải **quét `elementFromPoint`** để tìm điểm thật sự trống;
+  toạ độ ước lượng dễ rơi vào `div.mt-1` của dòng cuối.
+- So sánh "đã mở folder chưa" phải dựa vào **số item trên breadcrumb** (`N items`),
+  không dựa vào số phần tử `div.group` (folder rỗng vẫn >0).
+
+## 6. Việc tiếp theo (ưu tiên)
+
+1. ~~Office/PDF viewer~~ ✅ (mục 5)
+2. ~~Test 13 luồng~~ ✅ (mục 5b — 203/203)
+3. ~~Thanh tiêu đề các mục~~ ✅ (mục 5c)
+4. ~~Khung ngoài sidebar + topbar~~ ✅ (mục 5d)
+5. ~~Remote / Torrent / yt-dlp~~ ✅ (mục 5e)
+6. ~~Media + GDrive~~ ✅ (mục 5f)
+7. ~~Tìm kiếm / list-grid / kéo-thả~~ ✅ (mục 5g)
+
+**Đã phủ hết các luồng chính.** Việc còn lại:
+- ~~Cài `yt-dlp` + `ffmpeg` rồi chạy lại `flow10`~~ ✅ (mục 5h — 22/22)
+- ~~Bật torrent + test thật~~ ✅ (mục 5i — 34/34, sửa 2 bug thật)
+- ~~Audit chuyên sâu toàn luồng~~ ✅ (mục 5j — sửa 2 bug SSRF, thêm 24 test Go)
+- ~~Sửa `bob` có `password_hash` rác~~ ✅ (mục 5k — reset cả 2 user, giữ api_key)
+- ~~Gom binary vào project~~ ✅ (mục 5l — `.run/bin` 463 MB, sửa `--ffmpeg-location`)
+- ~~Sửa Dockerfile~~ ✅ (mục 5m — 3 stage, build `web-next`, thêm `.dockerignore`)
+- **Chạy `docker build` thật** — Docker Desktop không khởi động được trong phiên trước,
+  nên mới chỉ mô phỏng từng stage. Đây là việc **bắt buộc** trước khi deploy.
+- **Đổi mật khẩu admin** — hiện là `audit-temp-2026` đã lộ trong chat (user chưa cần).
+- `.run/bin` đã đủ bộ (yt-dlp, aria2c, ffmpeg, ffprobe) nhưng **bị gitignore** —
+  máy khác không có sẵn; image Docker tự cài lấy nên không cần commit.
+- Dọn `.run/fmt/` và các `.mjs` không cần; **giữ `sweep.mjs` + `flow1..13.mjs`** để regression.
+- (Khi user yêu cầu) Deploy v2 lên Oracle qua Docker `drive:v7`.
+
+## 7. Trạng thái dữ liệu hiện tại
+
+- DB `.run/data/database.db`: **155 file active**, **0 trash**, **0 share**,
+  `pragma integrity_check = ok`. Toàn bộ file test (Office, ảnh, torrent, yt-dlp) đã dọn
+  sau các phiên 5h/5i.
+- `child_accounts`: `bob`, `testuser-voi-ten-cuc-ky-dai-...` (của user, giữ nguyên).
+- Settings: `webdav_enabled` / `s3_enabled` / `upload_api_enabled` = **false** (đúng baseline).
+- **Share link của user đã về 0** — trước đây có `banh-chuoi-fb-...mp4`; file gốc vẫn còn
+  trong `/`, chỉ share bị thu hồi. Nếu cần share lại thì tạo mới.
+- `.run/data/temp/` chỉ còn `webdav/`, **không còn** thư mục `torrent_*` nào.
+
+## 8. Bẫy cần nhớ
+
+- **`go build` sau mọi `npm run build`** — nếu không, giao diện không đổi.
+- Kiểm tra bundle khớp: `curl -s localhost:8091/ | grep -o 'index-.*\.js'` phải có trong `web-next/dist/assets/`.
+- CSS Tailwind `@layer utilities`: `bottom-20` (utility) **thắng** `.fab-upload{bottom:...}` → tránh đặt trùng thuộc tính.
+- Không dùng `!important` lung tung; ưu tiên class riêng.
+- Playwright: route là `/files` (KHÔNG phải `/v2/files`); login ở `/v2/login`.
+- **Viewer + `v-if`/`v-else`**: phần tử DOM nằm trong nhánh `v-else` chỉ tồn tại sau
+  khi cờ điều kiện đổi. Muốn thao tác DOM ngay (canvas, ref...) phải
+  `await nextTick()` sau khi bật cờ. Đây là gốc lỗi PDF 300x150.
+- **Không nuốt lỗi**: `catch {}` rỗng làm bug vô hình. Luôn `console.error`.
+- File test Office: dùng `.run/fmt/test-border.docx` khi cần kiểm tra viền bảng
+  (`python-docx` mặc định không có `tblBorders`).
+- Không bao giờ để token GitHub vào `.git/config` (dùng inline).
+- Server Oracle: `ssh ubuntu@hamhamdodo272`, app `/home/ubuntu/drive-new`, container `drive`. **Hiện KHÔNG dùng.**
+- **3 binary phụ mặc định `disabled`**: `YTDLP_PATH`, `FFMPEG_PATH`, `TORRENT_PATH`. Không
+  set env → tính năng tắt và API trả 503. Xem mục 2 và 5h/5i.
+- **Torrent dùng `aria2c` ngoài**, không phải thư viện Go — image Docker phải có binary này.
+- **Field form của torrent là `input`**, KHÔNG phải `magnet`. Đây là gốc của một test “pass giả”
+  kéo dài nhiều phiên (đã sửa trong `flow10.mjs`).
+- **Task terminal bị lọc khỏi `/api/tasks`** (`done`/`error`/`cancelled`) — cố ý, để không
+  rehydrate task cũ sau reload. Vì thế không thể thấy lỗi qua endpoint này; phải xem log
+  hoặc chạy lại thao tác. Đừng “sửa” thành trả cả task terminal.
+- **Upload file lớn rất chậm** (~200–400 KB/s ví dụ): 276 MB ≈ **11 phút**. Test phải chờ
+  `message_id` xuất hiện trong DB, hoặc chờ `phase` đổi; **không** chờ `done` theo status.
+- **Test “task kẹt”** phải so `progress` ở 2 thời điểm (≥10s), không đoán theo status —
+  task đang upload thật vẫn có status `telegram` nhưng tiến độ tăng đều.
+
+## 9. Lệnh kiểm tra nhanh
+
+| Test | Kết quả |
+|---|---|
+| `Node` Go: `go vet ./...` + `go test ./...` | pass (api, tgclient, utils) |
+| 13 luồng Playwright | **221 pass, 0 fail** |
+| Responsive sweep | **105, 0 lỗi** |
+| `flow10` (torrent/yt-dlp bật) | **34/34** |
+
+```bash
+# Test Go (9 file test)
+go vet ./... && go test ./...
+
+# Toan bo luong (moi luong tu dang nhap rieng)
+for i in 1 2 3 4 5 6 7 8 9 11 12 13; do node .run/ui/flow$i.mjs | tail -1; done
+
+# Luong 10 can server BAT ytdlp+torrent (xem muc 2)
+node .run/ui/flow10.mjs
+
+# Quet tran ngang
+node .run/ui/sweep.mjs
+```

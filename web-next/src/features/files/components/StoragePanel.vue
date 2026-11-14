@@ -71,7 +71,7 @@ const categories = computed<Category[]>(() => {
     { key: 'docs', label: t('type_doc'), tone: 'bg-sky-400', count: counts.docs ?? 0 },
     { key: 'images', label: t('type_image'), tone: 'bg-emerald-400', count: counts.images ?? 0 },
     { key: 'videos', label: t('type_video'), tone: 'bg-rose-400', count: counts.videos ?? 0 },
-    { key: 'music', label: t('type_audio'), tone: 'bg-violet-400', count: counts.music ?? 0 },
+    { key: 'music', label: t('type_audio'), tone: 'bg-primary-400', count: counts.music ?? 0 },
     { key: 'other', label: t('type_unknown'), tone: 'bg-slate-400', count: counts.other ?? 0 },
   ].filter((c) => c.count > 0)
 })
@@ -91,7 +91,7 @@ const totalFolders = computed(() => props.files.filter((f) => f.is_folder).lengt
     <!-- Storage ring -->
     <section class="app-card p-5">
       <div class="mb-4 flex items-center gap-2">
-        <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+        <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300">
           <HardDrive :size="15" />
         </span>
         <h3 class="text-sm font-extrabold text-slate-700 dark:text-slate-200">{{ t('storage.title') }}</h3>
@@ -146,7 +146,7 @@ const totalFolders = computed(() => props.files.filter((f) => f.is_folder).lengt
     <!-- Categories -->
     <section v-if="categories.length > 0" class="app-card p-5">
       <div class="mb-3 flex items-center gap-2">
-        <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">
+        <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300">
           <Layers :size="15" />
         </span>
         <h3 class="text-sm font-extrabold text-slate-700 dark:text-slate-200">

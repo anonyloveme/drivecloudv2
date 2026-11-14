@@ -80,7 +80,7 @@ function handleThemeChange(theme: ThemeMode) {
     <!-- Appearance -->
     <div>
       <h3 class="mb-1 flex items-center gap-2 text-sm font-extrabold text-slate-800 dark:text-white">
-        <Sun :size="16" class="text-indigo-500" />
+        <Sun :size="16" class="text-primary-500" />
         {{ t('appearance') }}
       </h3>
       <p class="mb-3 text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -93,14 +93,14 @@ function handleThemeChange(theme: ThemeMode) {
           class="group relative flex flex-col items-center gap-2 rounded-2xl border-2 px-3 py-4 text-xs font-extrabold transition-all"
           :class="
             mode === theme.key
-              ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-400/50 dark:bg-indigo-500/10 dark:text-indigo-300'
+              ? 'border-primary-400 bg-primary-50/70 text-primary-700 dark:border-primary-400/50 dark:bg-primary-500/10 dark:text-primary-300'
               : 'border-slate-200 text-slate-500 hover:border-slate-300 hover:bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:hover:bg-white/5'
           "
           @click="handleThemeChange(theme.key)"
         >
           <span
             v-if="mode === theme.key"
-            class="absolute right-2 top-2 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-white"
+            class="absolute right-2 top-2 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-white"
           >
             <Check :size="10" :stroke-width="3" />
           </span>
@@ -108,7 +108,7 @@ function handleThemeChange(theme: ThemeMode) {
             class="flex h-9 w-9 items-center justify-center rounded-xl transition-transform group-hover:scale-105"
             :class="
               mode === theme.key
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
+                ? 'bg-primary-600 text-white shadow-md shadow-primary-500/30'
                 : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-300'
             "
           >
@@ -122,7 +122,7 @@ function handleThemeChange(theme: ThemeMode) {
     <!-- Change password -->
     <div>
       <h3 class="mb-1 flex items-center gap-2 text-sm font-extrabold text-slate-800 dark:text-white">
-        <KeyRound :size="16" class="text-indigo-500" />
+        <KeyRound :size="16" class="text-primary-500" />
         {{ t('change_password') }}
       </h3>
 

@@ -217,7 +217,7 @@ function isPreviewable(mimeType: string | null | undefined, filename: string): b
   <div class="flex min-h-screen flex-col bg-slate-50 dark:bg-slate-900">
     <!-- Header -->
     <header
-      class="sticky top-0 z-20 border-b border-white/10 bg-linear-to-r from-indigo-600 via-violet-600 to-indigo-700 px-6 py-3 text-white shadow-lg shadow-indigo-500/20"
+      class="sticky top-0 z-20 border-b border-white/10 bg-linear-to-r from-primary-600 via-primary-600 to-primary-700 px-6 py-3 text-white shadow-lg shadow-primary-500/20"
     >
       <div class="mx-auto flex max-w-4xl items-center gap-3">
         <div

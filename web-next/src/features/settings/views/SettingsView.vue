@@ -153,7 +153,7 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
         </template>
       </PageHero>
 
-      <div class="grid gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
+      <div class="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
         <!-- Tab rail: trên mobile cuộn ngang. Bọc ngoài để thêm bóng mờ mép phải
              báo hiệu còn tab chưa nhìn thấy (nếu không người dùng tưởng đã hết tab). -->
         <div class="relative min-w-0">
@@ -167,7 +167,7 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
             class="flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-bold transition-all lg:min-h-0 lg:w-full"
             :class="
               activeTab === tab.key
-                ? 'bg-linear-to-r from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25'
+                ? 'bg-linear-to-r from-primary-500 to-primary-600 text-white shadow-md shadow-primary-500/25'
                 : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5'
             "
             @click="activeTab = tab.key"
@@ -184,10 +184,10 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
         </div>
 
         <!-- Content -->
-        <section class="app-card min-h-[420px] p-5 md:p-6">
+        <section class="app-card min-h-[420px] min-w-0 overflow-x-hidden p-5 md:p-6">
           <div class="mb-5 flex items-center gap-3 border-b border-slate-100 pb-4 dark:border-white/10">
             <span
-              class="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+              class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300"
             >
               <component :is="activeTabMeta.icon" :size="19" />
             </span>

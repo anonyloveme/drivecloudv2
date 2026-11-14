@@ -70,9 +70,9 @@ function start() {
     </div>
 
     <template v-else>
-      <div class="flex items-start gap-3 rounded-2xl bg-indigo-50 p-4 dark:bg-indigo-500/10">
-        <ShieldCheck :size="20" class="mt-0.5 shrink-0 text-indigo-600 dark:text-indigo-300" />
-        <p class="text-sm font-semibold leading-relaxed text-indigo-800 dark:text-indigo-200">
+      <div class="flex items-start gap-3 rounded-2xl bg-primary-50 p-4 dark:bg-primary-500/10">
+        <ShieldCheck :size="20" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-300" />
+        <p class="text-sm font-semibold leading-relaxed text-primary-800 dark:text-primary-200">
           {{ t('setup.order_note') }}
         </p>
       </div>
@@ -86,11 +86,11 @@ function start() {
         >
           <div class="flex items-center gap-2.5">
             <span
-              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-extrabold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-100 text-xs font-extrabold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300"
             >
               {{ index + 1 }}
             </span>
-            <component :is="step.icon" :size="17" class="shrink-0 text-indigo-500" />
+            <component :is="step.icon" :size="17" class="shrink-0 text-primary-500" />
             <h3 class="text-sm font-extrabold text-slate-800 dark:text-white">{{ step.title }}</h3>
           </div>
           <p class="mt-2 text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
@@ -106,7 +106,7 @@ function start() {
 
       <p class="mt-4 text-center text-xs font-medium text-slate-400">
         {{ t('setup.legacy_hint') }}
-        <a href="/setup" class="font-extrabold text-indigo-600 hover:underline dark:text-indigo-400">
+        <a href="/setup" class="font-extrabold text-primary-600 hover:underline dark:text-primary-400">
           {{ t('setup.legacy_setup') }}
         </a>
       </p>

@@ -37,9 +37,9 @@ async function copy() {
     <span class="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
       {{ label }}
     </span>
-    <div class="flex min-w-0 items-center gap-1.5">
+    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
       <code
-        class="truncate rounded bg-white px-2 py-1 text-xs dark:bg-slate-800"
+        class="min-w-0 truncate rounded bg-white px-2 py-1 text-xs dark:bg-slate-800"
         :class="mono ? 'font-mono' : ''"
       >
         {{ revealed ? value || '—' : '••••••••••••' }}
@@ -52,7 +52,7 @@ async function copy() {
         {{ revealed ? 'Ẩn' : 'Hiện' }}
       </button>
       <button
-        class="shrink-0 rounded p-1.5 text-slate-400 hover:bg-white hover:text-indigo-600 dark:hover:bg-slate-800"
+        class="shrink-0 rounded p-1.5 text-slate-400 hover:bg-white hover:text-primary-600 dark:hover:bg-slate-800"
         :title="'Copy'"
         @click="copy"
       >

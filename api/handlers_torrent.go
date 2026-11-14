@@ -36,7 +36,14 @@ func (h *Handler) handlePostTorrentAdd(c *gin.Context) {
 	}
 
 	if !tgclient.IsValidTorrentInput(input) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "torrent_invalid_input"})
+		// A magnet URI without a well-formed btih hash (or a non-.torrent URL)
+		// would previously pass validation, create a task, then die inside
+		// aria2c with "Unrecognized URI or unsupported protocol" — the user
+		// only saw a spinner. Reject it up front instead.
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "torrent_invalid_input",
+			"message": "Cần magnet link có info-hash hợp lệ (xt=urn:btih:...) hoặc URL file .torrent",
+		})
 		return
 	}
 

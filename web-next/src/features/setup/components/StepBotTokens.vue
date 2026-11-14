@@ -36,7 +36,7 @@ const { t } = useI18n()
     />
     <p class="text-xs text-slate-400">{{ t('setup.bot_help') }}</p>
 
-    <p class="rounded-xl bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold leading-relaxed text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-200">
+    <p class="rounded-xl bg-primary-50 px-3.5 py-2.5 text-xs font-semibold leading-relaxed text-primary-700 dark:bg-primary-500/10 dark:text-primary-200">
       {{ t('setup.bot_next_hint') }}
     </p>
 

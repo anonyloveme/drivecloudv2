@@ -23,6 +23,7 @@
     "folder": "Thư mục",
     "empty": "Thư mục trống",
     "n_selected": "Đã chọn {n}",
+    "select_all": "Chọn tất cả",
     "new_folder": "Thư mục mới",
     "create_folder": "Tạo thư mục mới",
     "folder_name_placeholder": "Nhập tên thư mục...",
@@ -973,5 +974,12 @@
   "confirm_delete": "Xoá",
   "deleting": "Đang xoá...",
   "bot_deleted": "Đã xoá bot {id}",
-  "bot_not_found": "Không tìm thấy bot trong pool"
+  "bot_not_found": "Không tìm thấy bot trong pool",
+  "viewer": {
+    "loading_document": "Đang tải tài liệu...",
+    "load_failed": "Không hiển thị được tài liệu này",
+    "legacy_office_title": "Đây là định dạng Office cũ",
+    "legacy_office_hint": "Tệp {ext} cần được chuyển sang định dạng mới (docx/xlsx/pptx) — hoặc tải về và mở bằng Office.",
+    "download_to_view": "Tải về để xem"
+  }
 }

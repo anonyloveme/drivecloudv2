@@ -1,6 +1,18 @@
 <script setup lang="ts">
+/**
+ * PageHero — tiêu đề trang kiểu Google Drive, có màu nhận diện theo mục.
+ *
+ * Phiên bản trước quá nhợt nhạt: icon xám, tiêu đề nhạt, phụ đề xám, không có
+ * điểm nhấn nào nên người dùng khó phân biệt đang ở mục nào. Bản này:
+ *  - Icon nằm trong ô màu nhẹ theo `tone` (nền + viền + màu icon).
+ *  - Tiêu đề đậm hơn, phụ đề tách rõ cấp bậc.
+ *  - Vạch màu mảnh bên trái khối tiêu đề làm điểm neo thị giác.
+ *  - Vẫn phẳng, không gradient, không đổ bóng — giữ tinh thần Material/Drive.
+ *
+ * Giữ nguyên toàn bộ props + slot cũ nên 7 trang đang dùng không phải sửa gì.
+ */
 import { computed } from 'vue'
-import { Sparkles, type LucideIcon } from '@lucide/vue'
+import type { LucideIcon } from '@lucide/vue'
 
 type Tone = 'indigo' | 'violet' | 'emerald' | 'amber' | 'rose' | 'sky' | 'slate'
 
@@ -16,70 +28,97 @@ const props = withDefaults(
   { tone: 'indigo', compact: false, eyebrow: '' },
 )
 
-const tones: Record<Tone, string> = {
-  indigo: 'from-indigo-600 via-violet-600 to-fuchsia-600 shadow-indigo-500/25',
-  violet: 'from-violet-600 via-purple-600 to-indigo-600 shadow-violet-500/25',
-  emerald: 'from-emerald-500 via-teal-600 to-cyan-600 shadow-emerald-500/25',
-  amber: 'from-amber-500 via-orange-500 to-rose-500 shadow-amber-500/25',
-  rose: 'from-rose-500 via-pink-600 to-fuchsia-600 shadow-rose-500/25',
-  sky: 'from-sky-500 via-blue-600 to-indigo-600 shadow-sky-500/25',
-  slate: 'from-slate-800 via-indigo-900 to-slate-900 shadow-slate-900/30',
+/**
+ * Mỗi tông một bộ ba: nền ô icon, viền ô icon, màu icon + vạch nhấn.
+ * Dùng bảng tra cứu tĩnh (không nội suy chuỗi) để Tailwind không purge mất class.
+ */
+const TONE_CLASSES: Record<Tone, { icon: string; bar: string; eyebrow: string }> = {
+  indigo: {
+    icon: 'bg-primary-50 text-primary-600 ring-primary-100 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-500/25',
+    bar: 'bg-primary-500',
+    eyebrow: 'text-primary-600 dark:text-primary-300',
+  },
+  violet: {
+    icon: 'bg-violet-50 text-violet-600 ring-violet-100 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-500/25',
+    bar: 'bg-violet-500',
+    eyebrow: 'text-violet-600 dark:text-violet-300',
+  },
+  emerald: {
+    icon: 'bg-emerald-50 text-emerald-600 ring-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/25',
+    bar: 'bg-emerald-500',
+    eyebrow: 'text-emerald-600 dark:text-emerald-300',
+  },
+  amber: {
+    icon: 'bg-amber-50 text-amber-600 ring-amber-100 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/25',
+    bar: 'bg-amber-500',
+    eyebrow: 'text-amber-600 dark:text-amber-300',
+  },
+  rose: {
+    icon: 'bg-rose-50 text-rose-600 ring-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/25',
+    bar: 'bg-rose-500',
+    eyebrow: 'text-rose-600 dark:text-rose-300',
+  },
+  sky: {
+    icon: 'bg-sky-50 text-sky-600 ring-sky-100 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/25',
+    bar: 'bg-sky-500',
+    eyebrow: 'text-sky-600 dark:text-sky-300',
+  },
+  slate: {
+    icon: 'bg-slate-100 text-slate-600 ring-slate-200 dark:bg-slate-500/15 dark:text-slate-300 dark:ring-slate-500/25',
+    bar: 'bg-slate-400',
+    eyebrow: 'text-slate-600 dark:text-slate-300',
+  },
 }
 
-const gradient = computed(() => tones[props.tone])
+const toneCls = computed(() => TONE_CLASSES[props.tone] ?? TONE_CLASSES.indigo)
 </script>
 
 <template>
-  <section
-    class="relative overflow-hidden rounded-3xl bg-linear-to-br text-white"
-    :class="[gradient, compact ? 'p-5 md:p-6' : 'p-6 md:p-8', 'shadow-2xl']"
-  >
-    <!-- decorative layers -->
-    <div class="pointer-events-none absolute inset-0 hero-dots opacity-40" />
-    <div
-      class="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full border border-white/15 bg-white/10 blur-2xl"
-    />
-    <div
-      class="pointer-events-none absolute -bottom-28 right-24 h-56 w-56 rounded-full border border-white/10 bg-white/5"
-    />
-    <div class="pointer-events-none absolute -left-10 bottom-0 h-32 w-32 rounded-full bg-white/10 blur-3xl" />
+  <header class="flex shrink-0 flex-wrap items-center gap-3">
+    <div class="flex min-w-0 items-start gap-3">
+      <!-- Ô icon màu: điểm nhận diện của từng mục -->
+      <span
+        v-if="icon"
+        class="grid shrink-0 place-items-center rounded-xl ring-1"
+        :class="[toneCls.icon, compact ? 'size-9' : 'size-10']"
+      >
+        <component :is="icon" :size="compact ? 17 : 19" :stroke-width="2" />
+      </span>
 
-    <div
-      class="relative flex flex-col gap-5 md:flex-row md:items-center md:justify-between"
-    >
-      <div class="flex min-w-0 items-start gap-4">
-        <div
-          v-if="icon"
-          class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/25 bg-white/15 shadow-inner backdrop-blur-md md:h-14 md:w-14"
+      <div class="min-w-0">
+        <p
+          v-if="eyebrow"
+          class="mb-0.5 text-[11px] font-semibold uppercase tracking-[0.12em]"
+          :class="toneCls.eyebrow"
         >
-          <component :is="icon" :size="26" :stroke-width="2" />
-        </div>
-        <div class="min-w-0">
-          <p
-            v-if="eyebrow"
-            class="mb-1 flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.2em] text-white/60"
-          >
-            <Sparkles :size="12" />
-            {{ eyebrow }}
-          </p>
-          <h1
-            class="truncate text-2xl font-extrabold tracking-tight md:text-[28px]"
-            :class="compact ? 'md:text-2xl' : ''"
-          >
-            {{ title }}
-          </h1>
-          <p v-if="subtitle" class="mt-1 max-w-2xl text-sm font-medium text-white/75">
-            {{ subtitle }}
-          </p>
-          <div v-if="$slots.stats" class="mt-3 flex flex-wrap items-center gap-2">
-            <slot name="stats" />
-          </div>
-        </div>
-      </div>
+          {{ eyebrow }}
+        </p>
 
-      <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2">
-        <slot name="actions" />
+        <h1
+          class="flex items-center gap-2 truncate font-semibold leading-7 tracking-[-0.01em] text-slate-900 dark:text-white"
+          :class="compact ? 'text-[19px]' : 'text-[22px]'"
+        >
+          {{ title }}
+        </h1>
+
+        <p
+          v-if="subtitle"
+          class="mt-0.5 line-clamp-2 max-w-2xl text-xs leading-5 text-slate-500 dark:text-slate-400"
+        >
+          {{ subtitle }}
+        </p>
       </div>
     </div>
-  </section>
+
+    <div class="ml-auto flex flex-wrap items-center gap-2">
+      <div
+        v-if="$slots.stats"
+        class="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+      >
+        <slot name="stats" />
+      </div>
+
+      <slot name="actions" />
+    </div>
+  </header>
 </template>

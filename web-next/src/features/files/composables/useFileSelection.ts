@@ -1,6 +1,13 @@
 /**
- * useFileSelection — composable quản lý multi-select cho file list.
- * Hỗ trợ: click, Ctrl/Cmd+click toggle, Shift+click range select.
+ * useFileSelection — quản lý vùng chọn, theo mô hình Google Drive web.
+ *
+ * Quy tắc (theo tài liệu Drive/GNOME SelectionPattern):
+ * - click checkbox / vùng hàng -> chọn; click tên hoặc thumbnail -> MỞ
+ * - Ctrl/Cmd+click -> thêm/bỏ một mục
+ * - Shift+click -> chọn dải từ mục neo đến mục này
+ * - click vùng trống, Esc -> bỏ chọn tất cả
+ *
+ * Cố ý KHÔNG có "click lần hai để mở": Drive dùng click-tên hoặc double-click.
  */
 import { ref, computed } from 'vue'
 import type { FileItem } from '@/shared/types'
@@ -16,12 +23,19 @@ export function useFileSelection(getFiles: () => FileItem[]) {
     return selectedIds.value.has(id)
   }
 
-  /** Click handler — xử lý 3 chế độ: thường, Ctrl/Cmd, Shift */
-  function handleClick(file: FileItem, event: MouseEvent) {
+  /**
+   * Click vào vùng chọn của hàng (checkbox hoặc phần hàng, KHÔNG phải tên).
+   *
+   * - Ctrl/Cmd: thêm hoặc bỏ đúng mục này
+   * - Shift: chọn dải từ mục neo tới mục này
+   * - thường: chọn duy nhất mục này
+   *
+   * Không mở file — việc mở thuộc về vùng tên/thumbnail.
+   */
+  function handleClick(file: FileItem, event: MouseEvent): void {
     const files = getFiles()
 
     if (event.shiftKey && lastClickedId.value !== null) {
-      // Shift+click: range select
       const lastIndex = files.findIndex((f) => f.id === lastClickedId.value)
       const currentIndex = files.findIndex((f) => f.id === file.id)
       if (lastIndex !== -1 && currentIndex !== -1) {
@@ -33,8 +47,11 @@ export function useFileSelection(getFiles: () => FileItem[]) {
         }
         selectedIds.value = newSet
       }
-    } else if (event.ctrlKey || event.metaKey) {
-      // Ctrl/Cmd+click: toggle
+      lastClickedId.value = file.id
+      return
+    }
+
+    if (event.ctrlKey || event.metaKey) {
       const newSet = new Set(selectedIds.value)
       if (newSet.has(file.id)) {
         newSet.delete(file.id)
@@ -42,12 +59,26 @@ export function useFileSelection(getFiles: () => FileItem[]) {
         newSet.add(file.id)
       }
       selectedIds.value = newSet
-    } else {
-      // Click thường: single select
-      selectedIds.value = new Set([file.id])
+      lastClickedId.value = file.id
+      return
     }
 
+    selectedIds.value = new Set([file.id])
     lastClickedId.value = file.id
+  }
+
+  /**
+   * Toggle một dòng từ checkbox. Không đụng tới `lastClickedId` theo kiểu
+   * click-thường, để tick nhiều ô liên tiếp không vô tình mở file.
+   */
+  function toggle(file: FileItem) {
+    const newSet = new Set(selectedIds.value)
+    if (newSet.has(file.id)) {
+      newSet.delete(file.id)
+    } else {
+      newSet.add(file.id)
+    }
+    selectedIds.value = newSet
   }
 
   /** Select all */
@@ -79,6 +110,7 @@ export function useFileSelection(getFiles: () => FileItem[]) {
     hasSelection,
     isSelected,
     handleClick,
+    toggle,
     selectAll,
     clearSelection,
     getSelectedIds,

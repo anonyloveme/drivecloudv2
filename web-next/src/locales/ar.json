@@ -723,6 +723,7 @@
     "modified": "تاريخ التعديل",
     "my_files": "ملفاتي",
     "n_selected": "{n} محدد",
+    "select_all": "تحديد الكل",
     "name": "الاسم",
     "new": "جديد",
     "new_folder": "مجلد جديد",
@@ -958,5 +959,12 @@
   "confirm_delete": "حذف",
   "deleting": "جارٍ الحذف...",
   "bot_deleted": "تم حذف الروبوت {id}",
-  "bot_not_found": "لم يتم العثور على الروبوت"
+  "bot_not_found": "لم يتم العثور على الروبوت",
+  "viewer": {
+    "loading_document": "جارٍ تحميل المستند...",
+    "load_failed": "تعذّر عرض هذا المستند",
+    "legacy_office_title": "هذا تنسيق Office قديم",
+    "legacy_office_hint": "يجب تحويل ملفات {ext} إلى التنسيق الأحدث (docx/xlsx/pptx) — أو تنزيلها وفتحها في Office.",
+    "download_to_view": "تنزيل للعرض"
+  }
 }

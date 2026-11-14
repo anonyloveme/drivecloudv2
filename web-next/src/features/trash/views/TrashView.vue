@@ -240,17 +240,20 @@ function formatDate(dateStr: string | null | undefined): string {
           {{ formatDate(file.deleted_at) }}
         </span>
 
-        <!-- Actions -->
-        <div class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <!-- Actions. Reveal on hover for pointer devices, but always visible on
+             touch/tablet: there is no hover to trigger it otherwise. -->
+        <div
+          class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
+        >
           <button
-            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 max-sm:p-2 dark:hover:bg-slate-700"
             :title="t('restore')"
             @click.stop="handleRestore(file)"
           >
             <RotateCcw :size="16" />
           </button>
           <button
-            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 max-sm:p-2 dark:hover:bg-slate-700"
             :title="t('delete_permanently')"
             @click.stop="handlePermanentDeleteSingle(file)"
           >

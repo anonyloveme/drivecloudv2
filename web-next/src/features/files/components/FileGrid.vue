@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { Check, Download, Share2 } from '@lucide/vue'
+import { Download, Share2 } from '@lucide/vue'
 import type { FileItem } from '@/shared/types'
 import { thumbUrl } from '../api/filesApi'
 import FileIcon from '@/shared/components/FileIcon.vue'
-import { useIsTouch } from '../composables/useTouchGestures'
 
 defineProps<{
   files: FileItem[]
@@ -15,6 +14,10 @@ defineProps<{
 const emit = defineEmits<{
   click: [file: FileItem, event: MouseEvent]
   dblclick: [file: FileItem]
+  /** Click vào tên/icon/thumbnail -> mở file (giống Google Drive). */
+  open: [file: FileItem]
+  /** Tích/bỏ tích checkbox — chọn nhiều không cần giữ Ctrl. */
+  toggle: [file: FileItem]
   contextMenu: [file: FileItem, event: MouseEvent]
   download: [file: FileItem]
   share: [file: FileItem]
@@ -23,10 +26,24 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 // Tap tren mobile = mo (giong v1). Desktop dung double-click.
-const isTouch = useIsTouch()
+const openTile = (file: FileItem) => emit('open', file)
 
-function openTile(file: FileItem) {
-  emit('dblclick', file)
+/**
+ * Vùng chọn của tile (viền/khung, không phải thumbnail hay tên) -> chọn.
+ * Ctrl/Shift được chuyển tiếp để view xử lý gộp vùng chọn.
+ */
+function onTileClick(file: FileItem, e: MouseEvent) {
+  emit('click', file, e)
+}
+
+/** Thumbnail -> MỞ (giống Google Drive grid view). */
+function onThumbClick(file: FileItem, e: MouseEvent) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    emit('click', file, e)
+    return
+  }
+  e.stopPropagation()
+  openTile(file)
 }
 
 function formatBytes(bytes: number): string {
@@ -56,27 +73,34 @@ function formatBytes(bytes: number): string {
       class="group relative cursor-pointer overflow-hidden rounded-2xl border bg-white transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg dark:bg-slate-900/60"
       :class="
         selectedIds.has(file.id)
-          ? 'border-indigo-400 ring-2 ring-indigo-200 dark:border-indigo-400/60 dark:ring-indigo-400/20'
-          : 'border-slate-200/80 hover:border-indigo-200 dark:border-white/10 dark:hover:border-indigo-400/30'
+          ? 'border-primary-400 ring-2 ring-primary-200 dark:border-primary-400/60 dark:ring-primary-400/20'
+          : 'border-slate-200/80 hover:border-primary-200 dark:border-white/10 dark:hover:border-primary-400/30'
       "
-      @click="isTouch ? openTile(file) : emit('click', file, $event)"
+      @click="onTileClick(file, $event)"
       @dblclick="emit('dblclick', file)"
       @contextmenu.prevent="emit('contextMenu', file, $event)"
     >
-      <!-- Selection check -->
-      <span
-        v-if="selectedIds.has(file.id)"
-        class="absolute left-2.5 top-2.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white shadow-md"
+      <!-- Checkbox chọn: luôn hiện để biết đã chọn gì (giống v1) -->
+      <label
+        class="absolute left-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-white/90 shadow-sm backdrop-blur max-sm:h-9 max-sm:w-9 dark:bg-slate-800/90"
+        @click.stop
+        @dblclick.stop
       >
-        <Check :size="11" :stroke-width="3" />
-      </span>
+        <input
+          type="checkbox"
+          class="h-4 w-4 cursor-pointer accent-primary-600 max-sm:h-5 max-sm:w-5"
+          :checked="selectedIds.has(file.id)"
+          :aria-label="file.filename"
+          @change="emit('toggle', file)"
+        />
+      </label>
 
       <!-- Hover actions -->
       <div
         class="absolute right-2 top-2 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
       >
         <button
-          class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/90 text-slate-500 shadow-sm backdrop-blur hover:text-indigo-600 max-sm:h-11 max-sm:w-11 dark:bg-slate-800/90 dark:text-slate-300 dark:hover:text-indigo-300"
+          class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/90 text-slate-500 shadow-sm backdrop-blur hover:text-primary-600 max-sm:h-11 max-sm:w-11 dark:bg-slate-800/90 dark:text-slate-300 dark:hover:text-primary-300"
           :title="file.is_folder ? t('download_folder') : t('download')"
           :aria-label="file.is_folder ? t('download_folder') : t('download')"
           @click.stop="emit('download', file)"
@@ -84,7 +108,7 @@ function formatBytes(bytes: number): string {
           <Download :size="13" />
         </button>
         <button
-          class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/90 text-slate-500 shadow-sm backdrop-blur hover:text-indigo-600 max-sm:h-11 max-sm:w-11 dark:bg-slate-800/90 dark:text-slate-300 dark:hover:text-indigo-300"
+          class="flex h-7 w-7 items-center justify-center rounded-lg bg-white/90 text-slate-500 shadow-sm backdrop-blur hover:text-primary-600 max-sm:h-11 max-sm:w-11 dark:bg-slate-800/90 dark:text-slate-300 dark:hover:text-primary-300"
           :title="t('share_link')"
           :aria-label="t('share_link')"
           @click.stop="emit('share', file)"
@@ -93,7 +117,7 @@ function formatBytes(bytes: number): string {
         </button>
       </div>
 
-      <!-- Preview -->
+      <!-- Preview: click vào thumbnail = MỞ (giống Google Drive grid) -->
       <div
         class="relative flex h-28 items-center justify-center overflow-hidden"
         :class="
@@ -101,6 +125,7 @@ function formatBytes(bytes: number): string {
             ? 'bg-linear-to-br from-amber-50 to-orange-50 dark:from-amber-400/10 dark:to-orange-400/5'
             : 'bg-linear-to-br from-slate-50 to-slate-100/70 dark:from-white/5 dark:to-white/[0.02]'
         "
+        @click="onThumbClick(file, $event)"
       >
         <img
           v-if="file.has_thumb && !file.is_folder"
@@ -112,8 +137,8 @@ function formatBytes(bytes: number): string {
         <FileIcon v-else :folder="file.is_folder" :mime="file.mime_type" :filename="file.filename" size="xl" />
       </div>
 
-      <!-- Meta -->
-      <div class="flex items-start gap-2 px-3 pb-3 pt-2.5">
+      <!-- Meta: click vào TÊN cũng MỞ -->
+      <div class="flex items-start gap-2 px-3 pb-3 pt-2.5" @click="onThumbClick(file, $event)">
         <div class="min-w-0 flex-1">
           <p class="text-[13px] font-bold text-slate-800 line-clamp-2 dark:text-slate-100">
             {{ file.filename }}
@@ -122,7 +147,7 @@ function formatBytes(bytes: number): string {
             {{ file.is_folder ? t('files.folder') : formatBytes(file.size) }}
           </p>
         </div>
-        <Share2 v-if="file.share_token" :size="12" class="mt-0.5 shrink-0 text-indigo-400" />
+        <Share2 v-if="file.share_token" :size="12" class="mt-0.5 shrink-0 text-primary-400" />
       </div>
     </div>
   </div>

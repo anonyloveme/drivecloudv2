@@ -26,16 +26,124 @@ var (
 )
 
 // IsValidTorrentInput validates magnet links and .torrent URLs.
+//
+// A magnet link is only accepted when it carries a BitTorrent info-hash: either
+// a 40-char hexadecimal (v1, 160-bit) or 32-char base32 form, optionally with
+// the `urn:btih:` prefix. Without this check any string starting with "magnet:"
+// passed validation, the handler answered 200 "started", and aria2c then failed
+// immediately ("Unrecognized URI or unsupported protocol") — the task died in
+// the background with no feedback to the user.
 func IsValidTorrentInput(input string) bool {
 	input = strings.TrimSpace(input)
-	if strings.HasPrefix(input, "magnet:") {
-		return true
+	if len(input) >= 7 && strings.EqualFold(input[:7], "magnet:") {
+		return hasValidMagnetHash(input)
 	}
 	if (strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://")) &&
 		strings.HasSuffix(strings.ToLower(strings.Split(input, "?")[0]), ".torrent") {
 		return true
 	}
 	return false
+}
+
+var (
+	// xt=urn:btih:<40 hex> — Bitcoin/Base16 infohash (v1, 160-bit)
+	magnetHexHash = regexp.MustCompile(`(?i)xt=urn:btih:[0-9a-f]{40}(?:[^0-9a-z]|$)`)
+	// xt=urn:btih:<32 base32> — RFC4648 alphabet A-Z2-7, no padding
+	magnetB32Hash = regexp.MustCompile(`(?i)xt=urn:btih:[a-z2-7]{32}(?:[^0-9a-z]|$)`)
+)
+
+// hasValidMagnetHash reports whether a magnet URI contains a well-formed info-hash.
+func hasValidMagnetHash(magnet string) bool {
+	if !strings.Contains(strings.ToLower(magnet), "xt=urn:btih:") {
+		return false
+	}
+	return magnetHexHash.MatchString(magnet) || magnetB32Hash.MatchString(magnet)
+}
+
+// cleanTorrentName normalises a name scraped from aria2c output.
+//
+// aria2c prints the torrent name in several shapes:
+//
+//	FILE: [MEMORY][METADATA]Big+Buck+Bunny      <- real display name
+//	FILE: .run/tmpt/Big Buck Bunny/a.srt (2more) <- path with a "(Nmore)" suffix
+//
+// The previous code kept whichever string was longer, so the file path always
+// won and a torrent folder ended up named after the temp directory. This strips
+// the tags, trailing count markers, and path segments so only the name survives.
+func cleanTorrentName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	// Strip aria2c's pseudo-prefixes ([MEMORY] = magnet metadata, [METADATA] = .torrent)
+	for {
+		trimmed := false
+		for _, p := range []string{"[MEMORY]", "[METADATA]", "[TORRENT]"} {
+			if strings.HasPrefix(name, p) {
+				name = strings.TrimPrefix(name, p)
+				trimmed = true
+			}
+		}
+		if !trimmed {
+			break
+		}
+	}
+	// Drop aria2c's " (2more)" / " (1more)" summary suffix
+	name = regexp.MustCompile(`\s*\(\s*\d+\s*more\s*\)\s*$`).ReplaceAllString(name, "")
+	// Drop .torrent extension aria2c appends for metadata downloads
+	name = strings.TrimSuffix(name, ".TORRENT")
+	name = strings.TrimSuffix(name, ".torrent")
+
+	// If it still looks like a path, keep only the last meaningful segment.
+	name = strings.ReplaceAll(name, "\\", "/")
+	if strings.Contains(name, "/") {
+		var picked string
+		for _, p := range strings.Split(strings.Trim(name, "/"), "/") {
+			p = strings.TrimSpace(p)
+			if p == "" || p == "." || p == ".." {
+				continue
+			}
+			// Skip temp/work-dir markers that aria2c prepends to the path.
+			if strings.HasPrefix(p, "torrent_") || strings.EqualFold(p, "tmp") ||
+				strings.EqualFold(p, "tmpt") || strings.EqualFold(p, "temp") ||
+				strings.EqualFold(p, "data") || strings.HasPrefix(p, ".run") ||
+				strings.HasSuffix(p, ":") {
+				continue
+			}
+			picked = p
+			break
+		}
+		if picked != "" {
+			name = picked
+		} else {
+			name = pathpkg.Base(name)
+		}
+	}
+
+	// Magnet display names use '+' for spaces
+	name = strings.ReplaceAll(name, "+", " ")
+	name = strings.Join(strings.Fields(name), " ")
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || strings.Contains(name, "#") {
+		return ""
+	}
+	return name
+}
+
+// preferTorrentName reports whether candidate should replace current.
+// A real (tag-derived) name always wins; otherwise the longer one does.
+func preferTorrentName(candidate, current string) bool {
+	if candidate == "" {
+		return false
+	}
+	if current == "" || current == "Torrent" {
+		return true
+	}
+	// A name that still carries path separators or temp markers is never preferred.
+	if strings.ContainsAny(candidate, "/\\") {
+		return false
+	}
+	return len(candidate) > len(current)
 }
 
 // ProcessTorrentUpload downloads a torrent (magnet or .torrent URL) via aria2c
@@ -186,15 +294,10 @@ func ProcessTorrentUpload(ctx context.Context, input, path, taskID string, cfg *
 						}
 					}
 					if name != "" {
-						name = strings.TrimSpace(name)
-						// Remove common aria2c tags from summary name
-						name = strings.TrimPrefix(name, "[MEMORY]")
-						name = strings.TrimPrefix(name, "[METADATA]")
-						name = strings.TrimSpace(name)
-						name = strings.TrimSuffix(name, ".torrent")
-						name = strings.TrimSuffix(name, ".TORRENT")
-						if torrentName == "Torrent" || len(name) > len(torrentName) {
-							torrentName = name
+						if cand := cleanTorrentName(name); cand != "" {
+							if preferTorrentName(cand, torrentName) {
+								torrentName = cand
+							}
 						}
 					}
 				}
@@ -234,14 +337,10 @@ func ProcessTorrentUpload(ctx context.Context, input, path, taskID string, cfg *
 				}
 			}
 			if name != "" {
-				name = strings.TrimSpace(name)
-				name = strings.TrimPrefix(name, "[MEMORY]")
-				name = strings.TrimPrefix(name, "[METADATA]")
-				name = strings.TrimSpace(name)
-				name = strings.TrimSuffix(name, ".torrent")
-				name = strings.TrimSuffix(name, ".TORRENT")
-				if torrentName == "Torrent" || (len(name) > len(torrentName) && !strings.Contains(name, "#")) {
-					torrentName = name
+				if cand := cleanTorrentName(name); cand != "" {
+					if preferTorrentName(cand, torrentName) {
+						torrentName = cand
+					}
 				}
 			}
 		}

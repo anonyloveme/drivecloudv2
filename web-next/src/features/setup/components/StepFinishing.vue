@@ -31,7 +31,7 @@ function enter() {
       </button>
     </template>
     <template v-else>
-      <Loader2 :size="48" class="animate-spin text-indigo-500" />
+      <Loader2 :size="48" class="animate-spin text-primary-500" />
       <h2 class="text-lg font-extrabold text-slate-800 dark:text-white">
         {{ t('setup.finishing_title') }}
       </h2>

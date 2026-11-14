@@ -322,7 +322,7 @@ async function handlePasskey() {
       <p>{{ t('auth.legacy_login_hint') }}</p>
       <a
         href="/login"
-        class="mt-1 inline-block font-extrabold text-indigo-600 hover:underline dark:text-indigo-400"
+        class="mt-1 inline-block font-extrabold text-primary-600 hover:underline dark:text-primary-400"
       >
         {{ t('auth.legacy_login') }}
       </a>

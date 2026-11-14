@@ -238,6 +238,14 @@ func ProcessYTDLPUpload(ctx context.Context, url, formatID, path, taskID, downlo
 		"-o", tempPathPattern,
 	}
 
+	// yt-dlp resolves ffmpeg/ffprobe from PATH on its own. That breaks as soon as
+	// the binary is not on PATH (Docker image, bundled .run/bin), leaving
+	// "ERROR: ffmpeg not found" with no hint in our logs. Pass the directory
+	// explicitly so the configured FFMPEG_PATH is the single source of truth.
+	if ffmpegDir := ffmpegLocation(cfg.FFMPEGPath); ffmpegDir != "" {
+		baseArgs = append(baseArgs, "--ffmpeg-location", ffmpegDir)
+	}
+
 	// Audio conversion logic
 	if downloadType == "audio" {
 		baseArgs = append(baseArgs, "--extract-audio", "--audio-format", "mp3", "--embed-thumbnail", "--add-metadata", "--convert-thumbnails", "jpg")
@@ -468,4 +476,25 @@ func ProcessYTDLPUpload(ctx context.Context, url, formatID, path, taskID, downlo
 
 	// Call existing upload logic
 	ProcessCompleteUpload(ctx, downloadedFile, filename, path, mimeType, taskID, cfg, false, owner)
+}
+
+// ffmpegLocation returns the value to pass to yt-dlp's --ffmpeg-location, or ""
+// when ffmpeg is disabled/unset and the flag should be omitted.
+//
+// yt-dlp has no way to tell it about a non-PATH ffmpeg otherwise, and its own
+// lookup only searches PATH. Passing the directory keeps cfg.FFMPEGPath
+// authoritative: the same setting that enables the feature decides which binary
+// yt-dlp actually uses, so a bundled binary works without touching PATH.
+func ffmpegLocation(ffmpegPath string) string {
+	p := strings.TrimSpace(ffmpegPath)
+	if p == "" || p == "disabled" || p == "disable" {
+		return ""
+	}
+	// config already resolved this to an absolute path when the file exists;
+	// fall back to the parent directory only for a path-looking value.
+	if dir := filepath.Dir(p); dir != "." && dir != string(filepath.Separator) {
+		return dir
+	}
+	// Bare name like "ffmpeg" — leave resolution to yt-dlp/PATH.
+	return ""
 }
