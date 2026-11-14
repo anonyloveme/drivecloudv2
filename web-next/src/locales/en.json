@@ -519,5 +519,9 @@
     "legacy_office_title": "This is an older Office format",
     "legacy_office_hint": "{ext} files need to be converted to the newer format (docx/xlsx/pptx) — or download and open it in Office.",
     "download_to_view": "Download to view"
+  },
+  "search": {
+    "results_suffix": "results",
+    "searching": "Searching…"
   }
 }

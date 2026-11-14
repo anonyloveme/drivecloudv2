@@ -31,6 +31,16 @@ export interface FilesResponse {
   storage_used: number
 }
 
+/** Response của GET /api/search?q= */
+export interface SearchResponse {
+  files: FileItem[]
+  /** Tổng số kết quả khớp (trước khi phân trang) */
+  total: number
+  /** true khi backend phải cắt bớt vì khớp quá nhiều */
+  truncated: boolean
+  query: string
+}
+
 /** Response của GET /api/trash */
 export interface TrashResponse {
   files: FileItem[]

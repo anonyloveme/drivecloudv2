@@ -967,5 +967,9 @@
     "legacy_office_title": "Это старый формат Office",
     "legacy_office_hint": "Файлы {ext} нужно преобразовать в новый формат (docx/xlsx/pptx) или скачать и открыть в Office.",
     "download_to_view": "Скачать для просмотра"
+  },
+  "search": {
+    "results_suffix": "результатов",
+    "searching": "Поиск…"
   }
 }

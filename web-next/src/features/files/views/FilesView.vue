@@ -21,6 +21,7 @@ import {
   useDeleteFiles,
 } from '../composables/useFilesQuery'
 import { useFileSelection } from '../composables/useFileSelection'
+import { useFileSearch } from '../composables/useFileSearch'
 import { downloadUrl } from '../api/filesApi'
 import { useUploadQueue } from '@/features/upload/composables/useUploadQueue'
 import type { FileItem } from '@/shared/types'
@@ -60,11 +61,15 @@ function navigateTo(path: string) {
 const { files, storageUsed, isLoading, error, refetch } = useFilesQuery(currentPath)
 
 const searchQuery = ref('')
-const visibleFiles = computed(() => {
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return files.value
-  return files.value.filter((f) => f.filename.toLowerCase().includes(q))
-})
+
+// Tìm kiếm TOÀN BỘ ổ qua backend. Trước đây chỉ lọc `files.value` (thư mục đang
+// mở) nên với hàng chục nghìn file thì gần như không tìm được gì.
+const search = useFileSearch(searchQuery, currentPath)
+
+// Khi đang tìm: hiện kết quả toàn ổ. Khi không: hiện nội dung thư mục hiện tại.
+const visibleFiles = computed(() =>
+  search.isActive.value ? search.results.value : files.value,
+)
 
 // ──────────────────────────────────────────────
 // View mode (persisted)
@@ -355,9 +360,9 @@ onUnmounted(() => {
             {{ files.length }} {{ t('items_suffix') }}
             <span class="mx-1.5 text-slate-300">·</span>
             {{ formatBytes(storageUsed) }}
-            <template v-if="searchQuery">
+            <template v-if="search.isActive.value">
               <span class="mx-1.5 text-slate-300">·</span>
-              {{ visibleFiles.length }} / {{ files.length }}
+              {{ search.total.value }} {{ t('search.results_suffix') }}
             </template>
           </p>
         </div>
@@ -440,16 +445,18 @@ onUnmounted(() => {
 
         <!-- Empty -->
         <div
-          v-else-if="!isLoading && visibleFiles.length === 0"
+          v-else-if="!isLoading && !search.isSearching.value && visibleFiles.length === 0"
           class="flex flex-1 flex-col items-center justify-center gap-3 p-6"
         >
           <div
             class="flex h-20 w-20 items-center justify-center rounded-3xl bg-linear-to-br from-primary-50 to-primary-50 text-primary-400 dark:from-primary-500/10 dark:to-primary-500/5 dark:text-primary-300"
           >
-            <component :is="searchQuery ? LayoutGrid : FolderOpen" :size="36" :stroke-width="1.6" />
+            <component :is="search.isActive.value ? LayoutGrid : FolderOpen" :size="36" :stroke-width="1.6" />
           </div>
           <p class="text-base font-extrabold text-slate-500 dark:text-slate-400">
-            {{ searchQuery ? `${t('no_results')} “${searchQuery}”` : t('files.empty') }}
+            <template v-if="search.isSearching.value">{{ t('search.searching') }}</template>
+            <template v-else-if="search.isActive.value">{{ `${t('no_results')} “${searchQuery}”` }}</template>
+            <template v-else>{{ t('files.empty') }}</template>
           </p>
           <div v-if="!searchQuery" class="mt-1 flex gap-2">
             <button class="btn-outline !py-2" @click="showCreateFolder = true">
@@ -461,7 +468,11 @@ onUnmounted(() => {
               {{ t('upload.action') }}
             </button>
           </div>
-          <button v-else class="btn-ghost !py-2 text-sm" @click="searchQuery = ''">
+          <button
+            v-else-if="search.isActive.value"
+            class="btn-ghost !py-2 text-sm"
+            @click="searchQuery = ''"
+          >
             {{ t('clear_search') }}
           </button>
         </div>
@@ -473,6 +484,7 @@ onUnmounted(() => {
             :files="visibleFiles"
             :selected-ids="selection.selectedIds.value"
             :is-loading="isLoading"
+            :show-path="search.isActive.value"
             @sorted="displayedFiles = $event"
             @click="selection.handleClick"
             @toggle="selection.toggle"

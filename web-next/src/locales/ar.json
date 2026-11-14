@@ -967,5 +967,9 @@
     "legacy_office_title": "هذا تنسيق Office قديم",
     "legacy_office_hint": "يجب تحويل ملفات {ext} إلى التنسيق الأحدث (docx/xlsx/pptx) — أو تنزيلها وفتحها في Office.",
     "download_to_view": "تنزيل للعرض"
+  },
+  "search": {
+    "results_suffix": "نتيجة",
+    "searching": "جارٍ البحث…"
   }
 }

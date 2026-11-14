@@ -982,5 +982,9 @@
     "legacy_office_title": "Đây là định dạng Office cũ",
     "legacy_office_hint": "Tệp {ext} cần được chuyển sang định dạng mới (docx/xlsx/pptx) — hoặc tải về và mở bằng Office.",
     "download_to_view": "Tải về để xem"
+  },
+  "search": {
+    "results_suffix": "kết quả",
+    "searching": "Đang tìm…"
   }
 }

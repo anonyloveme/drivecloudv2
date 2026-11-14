@@ -967,5 +967,9 @@
     "legacy_office_title": "これは古い Office 形式です",
     "legacy_office_hint": "{ext} ファイルは新しい形式 (docx/xlsx/pptx) に変換するか、ダウンロードして Office で開いてください。",
     "download_to_view": "ダウンロードして表示"
+  },
+  "search": {
+    "results_suffix": "件の結果",
+    "searching": "検索中…"
   }
 }

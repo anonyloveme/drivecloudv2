@@ -3,11 +3,25 @@
  * Tất cả call đi qua shared/api/apiClient.
  */
 import { api } from '@/shared/api/apiClient'
-import type { FilesResponse, PasteRequest } from '@/shared/types'
+import type { FilesResponse, PasteRequest, SearchResponse } from '@/shared/types'
 
 /** GET /api/files?path= — danh sách files trong folder */
 export function fetchFiles(path: string): Promise<FilesResponse> {
   return api.get<FilesResponse>('/api/files', { path })
+}
+
+/**
+ * GET /api/search?q= — tìm kiếm TOÀN BỘ ổ, không chỉ thư mục hiện tại.
+ * `path` để giới hạn phạm vi; bỏ trống nghĩa là tìm mọi nơi người dùng được xem.
+ */
+export function searchFiles(
+  q: string,
+  opts: { path?: string; limit?: number } = {},
+): Promise<SearchResponse> {
+  const params: Record<string, string | number> = { q }
+  if (opts.path) params.path = opts.path
+  if (opts.limit) params.limit = opts.limit
+  return api.get<SearchResponse>('/api/search', params)
 }
 
 /** POST /api/folders — tạo folder mới (form data) */

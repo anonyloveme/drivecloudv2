@@ -967,5 +967,9 @@
     "legacy_office_title": "នេះជាទម្រង់ Office ចាស់",
     "legacy_office_hint": "ឯកសារ {ext} ត្រូវបំប្លែងទៅជាទម្រង់ថ្មី (docx/xlsx/pptx) — ឬទាញយក ហើយបើកជាមួយ Office។",
     "download_to_view": "ទាញយកដើម្បីមើល"
+  },
+  "search": {
+    "results_suffix": "លទ្ធផល",
+    "searching": "កំពុងស្វែងរក…"
   }
 }

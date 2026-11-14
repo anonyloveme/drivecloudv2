@@ -967,5 +967,9 @@
     "legacy_office_title": "यह पुराना Office प्रारूप है",
     "legacy_office_hint": "{ext} फ़ाइलों को नए प्रारूप (docx/xlsx/pptx) में बदलना होगा — या डाउनलोड करके Office में खोलें।",
     "download_to_view": "देखने के लिए डाउनलोड करें"
+  },
+  "search": {
+    "results_suffix": "परिणाम",
+    "searching": "खोज रहा है…"
   }
 }

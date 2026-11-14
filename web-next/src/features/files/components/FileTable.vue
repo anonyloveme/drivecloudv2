@@ -21,6 +21,8 @@ const props = defineProps<{
   files: FileItem[]
   selectedIds: Set<number>
   isLoading: boolean
+  /** Hiện đường dẫn dưới tên file — dùng khi kết quả đến từ tìm kiếm toàn ổ. */
+  showPath?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -346,6 +348,14 @@ function onContextAction(action: string) {
               <Check :size="10" :stroke-width="3" />
             </span>
           </div>
+          <!-- Kết quả tìm kiếm toàn ổ: phải cho biết file nằm ở đâu -->
+          <span
+            v-if="showPath && file.path"
+            class="mt-0.5 truncate text-[11px] font-medium text-primary-500 dark:text-primary-400"
+            :title="file.path"
+          >
+            {{ file.path === '/' ? '/' : file.path }}
+          </span>
           <!-- Metadata phụ: mobile không có cột Size/Modified nên hiện ở đây -->
           <span class="mt-0.5 text-[11px] font-medium text-slate-400 sm:hidden">
             {{ file.is_folder ? t('files.folder') : formatBytes(file.size) }}

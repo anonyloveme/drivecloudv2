@@ -268,6 +268,7 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 
 		// Files & Folders
 		api.GET("/files", h.handleGetFiles)
+		api.GET("/search", h.handleSearch)
 		api.POST("/folders", h.handlePostFolders)
 		api.POST("/upload", h.handlePostUpload)
 		api.POST("/remote-upload", h.handlePostRemoteUpload)

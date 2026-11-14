@@ -1233,6 +1233,82 @@ image nên không bị đụng. Chỉ cần giữ 2 điều kiện:
 ### Chưa làm (theo yêu cầu của bạn — tạm dừng)
 Không build, không đổi image, không đụng container. v1 vẫn chạy `drive:v6` bình thường.
 
+## 5u. ĐÃ XONG — Tìm kiếm TOÀN BỘ ổ (backend)
+
+Trước đây ô tìm kiếm chỉ lọc `files.value` — tức **chỉ trong thư mục đang mở**.
+Với 58.934 file trên server thật thì gần như vô dụng. Nay có tìm toàn ổ.
+
+### Backend — file mới `api/handlers_search.go`
+
+`GET /api/search?q=…&path=…&limit=…&offset=…`
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `q` | chuỗi con, không phân biệt hoa thường. Rỗng → trả về rỗng |
+| `path` | giới hạn phạm vi (cùng ngữ nghĩa `path` của `/api/files`) |
+| `limit` | mặc định 200, tối đa 500 |
+| `offset` | phân trang |
+
+Trả về `{files, total, truncated, query}`.
+
+**Phân quyền** — đây là phần dễ rò rỉ nhất, tách thành `buildSearchScope()`:
+
+| Vai trò | Điều kiện SQL |
+|---|---|
+| Child | `owner = <chính mình>` **và** `path` nằm dưới `/<username>` |
+| Admin, không có `path` | không lọc owner, **nhưng bỏ mọi row** nằm trong thư mục của child account |
+| Admin, có `path` vào thư mục child | được thấy (đã chủ động đi vào) |
+
+**SQL injection:** dùng placeholder `?` và `LIKE … ESCAPE ''` với `%`/`_`/`\` được
+thoát, nên `q="' OR 1=1 --"` khớp chữ thật chứ không phá câu lệnh.
+
+### Đã kiểm chứng
+
+**Go test** `api/search_scope_test.go` — 4 nhóm, gồm:
+- mệnh đề WHERE của cả 4 nhánh quyền (đủ/sai số `args`, có/không `owner = ?`)
+- child gửi `path` trỏ ra ngoài root bị từ chối
+- SQL injection: WHERE không chứa `'`
+- `visible()` lọc đúng thư mục child, nhưng `"/bobby"` và `"/bob2"` **không** bị lọc nhầm
+
+> Bẫy đã vấp: bản đầu `visible()` gọi `isChildAccountPath()` → **1 query cho MỖI kết quả**
+> (200 kết quả = 200 query) và **panic** khi chưa mở DB. Test bắt được ngay. Sửa: dùng
+> `childRoots` đã nạp sẵn một lần trong `buildSearchScope()`.
+
+**API thật** (`search_api.mjs` 8/8, `search_api2.mjs` 8/8):
+- admin: 200, 98 kết quả trải **6 thư mục khác nhau** (đúng là toàn ổ)
+- `q` rỗng → 0 kết quả
+- SQL injection → 200, 0 kết quả (khớp chữ thật)
+- bob: 200 nhưng **owners = []**, không thấy file nào của người khác
+- **7 payload thoát root** (`/admin`, `/../admin`, `/bob/../../admin`, `//admin`,
+  `/./../admin`, `/%2e%2e/admin`, `/bob/../admin`) → đều `ngoai-root=0`
+
+> Vì sao `path=/admin` của bob trả **200 chứ không 403**: `mapPath()` ghép tiền tố
+> `/bob` vào **mọi** path của child, nên `/admin` thành `/bob/admin` — nằm trong root
+> của bob. Đây là hành vi đúng, không phải lỗ hổng. Đã kiểm bằng 7 payload ở trên.
+
+**UI thật** (`search_ui.mjs` 8/8):
+- gõ 1 ký tự → **không** kích hoạt (giữ nguyên 25 dòng của thư mục)
+- gõ "skill" → 4 kết quả, **trải 3 thư mục khác nhau**
+- mỗi kết quả hiện **đường dẫn** dưới tên file
+- header thành `25 items · 329.6 MB · 4 results`
+- xoá ô tìm → về đúng thư mục cũ
+
+**Mobile** (`search_mobile.mjs` 9/9): iPhone 13, Pixel 5, iPhone SE — có kết quả,
+có đường dẫn, **không tràn ngang**.
+
+### Frontend
+
+| File | Thay đổi |
+|---|---|
+| `composables/useFileSearch.ts` | **mới.** debounce 300ms, tối thiểu 2 ký tự, bỏ response cũ bằng số thứ tự (không hiện kết quả của từ khoá trước đè lên) |
+| `views/FilesView.vue` | `visibleFiles` = kết quả tìm khi đang tìm, ngược lại là nội dung thư mục |
+| `components/FileTable.vue` | prop `showPath` → hiện đường dẫn dưới tên file |
+| `api/filesApi.ts`, `types/file.ts` | `searchFiles()` + `SearchResponse` |
+| 8 locale | `search.results_suffix`, `search.searching` (diff 4 dòng/file) |
+
+### Hồi quy
+`sweep.mjs` **105/105** · `drive_sel.mjs` 14/14 · `go vet` sạch · `go test ./...` xanh.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

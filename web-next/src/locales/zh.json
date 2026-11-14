@@ -967,5 +967,9 @@
     "legacy_office_title": "这是较旧的 Office 格式",
     "legacy_office_hint": "{ext} 文件需要转换为较新的格式 (docx/xlsx/pptx)，或下载后用 Office 打开。",
     "download_to_view": "下载查看"
+  },
+  "search": {
+    "results_suffix": "个结果",
+    "searching": "搜索中…"
   }
 }
