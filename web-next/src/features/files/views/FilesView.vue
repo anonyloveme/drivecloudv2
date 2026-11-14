@@ -215,39 +215,65 @@ function handleDownload(file: FileItem) {
   }
 }
 
+/** Đang nén/tải ZIP nhiều mục — để nút hiện trạng thái thay vì trông như bị treo. */
+const isZipping = ref(false)
+
+/**
+ * Tải nhiều mục dưới dạng ZIP.
+ *
+ * Dùng POST từ <form> ẩn thay vì fetch + blob(): blob() phải giữ TOÀN BỘ file ZIP
+ * trong RAM trình duyệt trước khi lưu, chọn vài GB là treo tab. Form POST để trình
+ * duyệt tải streaming thẳng ra đĩa, giống cách Google Drive trả link tải.
+ *
+ * Form nhắm vào <iframe> ẩn: nếu submit thẳng, trình duyệt điều hướng cả trang sang
+ * URL tải và DOM bị thay thế ngay — trạng thái "đang nén" không kịp hiện.
+ */
 function handleDownloadSelected() {
   const selected = selection.getSelectedFiles()
   if (selected.length === 0) return
+  // Một file lẻ (không phải folder): tải thẳng, không nén — giống Google Drive.
   if (selected.length === 1 && !selected[0]!.is_folder) {
     window.open(downloadUrl(selected[0]!.id), '_blank')
-  } else {
-    const ids = selected.map((f) => f.id)
-    fetch('/download/bulk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ ids }),
-    })
-      .then((resp) => {
-        if (!resp.ok) throw new Error('Download failed')
-        return resp.blob()
-      })
-      .then((blob) => {
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `files_${selected.length}.zip`
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        URL.revokeObjectURL(url)
-      })
-      .catch(() => {
-        for (const file of selected) {
-          if (!file.is_folder) window.open(downloadUrl(file.id), '_blank')
-        }
-      })
+    return
   }
+  if (isZipping.value) return
+
+  isZipping.value = true
+
+  const frameName = 'zip-download-frame'
+  let frame = document.querySelector<HTMLIFrameElement>(`iframe[name="${frameName}"]`)
+  if (!frame) {
+    frame = document.createElement('iframe')
+    frame.name = frameName
+    frame.style.display = 'none'
+    document.body.appendChild(frame)
+  }
+
+  const form = document.createElement('form')
+  form.method = 'POST'
+  form.action = '/download/bulk'
+  form.target = frameName
+  form.style.display = 'none'
+
+  const input = document.createElement('input')
+  input.type = 'hidden'
+  input.name = 'ids'
+  input.value = selected.map((f) => f.id).join(',')
+
+  form.appendChild(input)
+  document.body.appendChild(form)
+
+  // Nhường một frame để Vue vẽ trạng thái trước khi trình duyệt bận tải.
+  window.requestAnimationFrame(() => {
+    form.submit()
+  })
+
+  // Không có sự kiện "tải xong" cho form-submit, nên tắt trạng thái sau một khoảng
+  // đủ dài để thấy phản hồi và không bấm lại (không còn cách báo chính xác hơn).
+  window.setTimeout(() => {
+    isZipping.value = false
+    form.remove()
+  }, 5000)
 }
 
 const showShareDialog = ref(false)
@@ -390,6 +416,7 @@ onUnmounted(() => {
             :selected-count="selection.selectedCount.value"
             :search="searchQuery"
             :total-count="visibleFiles.length"
+            :is-zipping="isZipping"
             @update:view-mode="viewMode = $event"
             @update:search="searchQuery = $event"
             @download-selected="handleDownloadSelected"

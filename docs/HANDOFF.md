@@ -886,6 +886,73 @@ Tạo sẵn `thumbs/` + `temp/` ở build time để **named volume rỗng** th�
 - Build mất ~3–4 phút (npm ci + vue-tsc + go build + apk). Các lần sau dùng cache.
 - Nên build trên máy có ≥8 GB RAM cho container Docker; đã cấu hình 7.6 GB và vẫn OK.
 
+## 5q. ĐÃ XONG — Tải nhiều mục: ZIP streaming + trạng thái "đang nén"
+
+### Hành vi (giống Google Drive)
+
+| Người dùng chọn | Kết quả |
+|---|---|
+| **1 file lẻ** | tải thẳng file, **không** nén |
+| **1 folder** | tự nén ZIP (`<ten folder>.zip`) |
+| **nhiều mục** (file + folder lẫn) | nén 1 ZIP (`download.zip`) |
+
+Backend `POST /download/bulk` và `GET /download/folder/:id` đã nén **streaming**
+(không ghi file tạm ra đĩa), giới hạn 500 mục mỗi lần.
+
+### BUG THẬT #17 — client gom cả ZIP vào RAM
+
+`FilesView.vue` cũ:
+
+```js
+return resp.blob()   // nap TOAN BO file ZIP vao RAM
+```
+
+Server streaming tốt nhưng client lại giữ hết trong RAM rồi mới lưu. Chọn vài GB file
+là treo tab — trong khi chỉ cần để trình duyệt tải streaming.
+
+Sửa: POST từ **`<form>` ẩn nhắm vào `<iframe>` ẩn**. Dùng iframe vì submit thẳng sẽ
+điều hướng cả trang sang URL tải, DOM bị thay thế ngay → không kịp hiện trạng thái.
+
+`handleDownloadBulk` nay nhận **cả hai** định dạng:
+
+- `application/json` → `{"ids":[1,2,3]}` (code cũ vẫn chạy)
+- `application/x-www-form-urlencoded` / `multipart` → `ids=1,2,3` (form POST)
+
+### Thêm trạng thái khi nén
+
+Nút Download đổi thành **"Zipping..."** + icon quay + `disabled` + `aria-busy="true"`,
+tự tắt sau 5 s (form-submit không có sự kiện "xong" nên phải dùng mốc thời gian).
+Key `files.zipping` đã thêm vào **8 locale**.
+
+Trước khi sửa, 3 mục 2.9 MB mất **~25 s** mà nút không có phản hồi gì — người dùng dễ
+tưởng nút hỏng và bấm lại, tạo thêm request nén.
+
+### Đã kiểm chứng thực tế (`zip_b.mjs` — 14 kiểm tra)
+
+| Kiểm tra | Kết quả |
+|---|---|
+| 3 mục → ZIP | `504b0304`, 2.77 MB ✅ |
+| Nút hiện "Zipping..." + disabled + aria-busy | ✅ |
+| Trạng thái tự tắt | ✅ |
+| 1 folder qua UI → ZIP | `skill BĐS...zip`, 2.60 MB ✅ |
+| `GET /download/folder/392` | 200, `application/zip` ✅ |
+| **1 file lẻ → tải thẳng** (JPEG) | magic `ffd8ffe0`, **không** zip ✅ |
+| Không lỗi JS | ✅ |
+
+Hồi quy: `drive_sel.mjs` 14/14, `sweep.mjs` 105/105, flow1/4/9/13 xanh,
+`go vet` + `go test` sạch, DB **155 active / 0 trash**.
+
+### Bẫy khi test
+
+- **DOCX/XLSX/PPTX cũng có magic `504b0304`** (bản thân chúng là file ZIP). Muốn kiểm
+  "file lẻ không bị nén" phải chọn ảnh/video, không chọn file Office — nếu không sẽ
+  tưởng nhầm là đã nén.
+- Download của một dòng nằm trong menu **Actions** (hover mới hiện), nhãn là
+  **"Download Folder (.zip)"** hoặc **"Download file"** — không phải nút "Download"
+  trực tiếp trên dòng.
+- Sau khi bấm, nhãn nút **đổi thành "Zipping..."**, nên `locator('button:has-text("Download")')`
+  mất element. Phải giữ tham chiếu tới element (`window.__dl`) rồi đọc thuộc tính.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

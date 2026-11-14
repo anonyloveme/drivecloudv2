@@ -724,6 +724,7 @@
     "my_files": "マイファイル",
     "n_selected": "{n}件選択中",
     "select_all": "すべて選択",
+    "zipping": "圧縮中...",
     "name": "名前",
     "new": "新規作成",
     "new_folder": "新しいフォルダ",

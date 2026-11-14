@@ -24,6 +24,7 @@
     "empty": "This folder is empty",
     "n_selected": "{n} selected",
     "select_all": "Select all",
+    "zipping": "Zipping...",
     "new_folder": "New Folder",
     "create_folder": "Create new folder",
     "folder_name_placeholder": "Enter folder name...",

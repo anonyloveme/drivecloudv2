@@ -1799,7 +1799,23 @@ func (h *Handler) handleDownloadBulk(c *gin.Context) {
 	var req struct {
 		IDs []int `json:"ids"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+
+	// Nhận cả hai dạng:
+	//   - JSON  {ids:[1,2,3]}  (fetch cũ)
+	//   - form  ids=1,2,3      (POST từ <form> ẩn — để trình duyệt tải streaming,
+	//                          không gom cả ZIP vào RAM như Blob)
+	if c.ContentType() == "application/x-www-form-urlencoded" || c.ContentType() == "multipart/form-data" {
+		raw := c.PostForm("ids")
+		for _, part := range strings.Split(raw, ",") {
+			if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
+				req.IDs = append(req.IDs, id)
+			}
+		}
+		if len(req.IDs) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "missing or invalid ids"})
+			return
+		}
+	} else if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing or invalid ids"})
 		return
 	}

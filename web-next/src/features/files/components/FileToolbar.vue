@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { CheckSquare, Download, LayoutGrid, LayoutList, Search, Trash2, X } from '@lucide/vue'
+import { CheckSquare, Download, LayoutGrid, LayoutList, Loader2, Search, Trash2, X } from '@lucide/vue'
 
 defineProps<{
   viewMode: 'list' | 'grid'
@@ -8,6 +8,8 @@ defineProps<{
   search: string
   /** Số mục đang hiển thị — 0 thì ẩn nút "Chọn tất cả". */
   totalCount: number
+  /** Đang nén ZIP nhiều mục — nút Download hiện trạng thái để không bấm lại. */
+  isZipping?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,9 +31,15 @@ const { t } = useI18n()
       <span class="chip bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">
         {{ t('files.n_selected', { n: selectedCount }) }}
       </span>
-      <button class="btn-soft !px-3 !py-1.5 text-xs" @click="emit('downloadSelected')">
-        <Download :size="14" />
-        <span class="hidden sm:inline">{{ t('download') }}</span>
+      <button
+        class="btn-soft !px-3 !py-1.5 text-xs"
+        :disabled="isZipping"
+        :aria-busy="isZipping"
+        @click="emit('downloadSelected')"
+      >
+        <Loader2 v-if="isZipping" :size="14" class="animate-spin" />
+        <Download v-else :size="14" />
+        <span class="hidden sm:inline">{{ isZipping ? t('files.zipping') : t('download') }}</span>
       </button>
       <button class="btn-danger !px-3 !py-1.5 text-xs" @click="emit('deleteSelected')">
         <Trash2 :size="14" />
