@@ -1128,6 +1128,111 @@ docker compose up -d
 **Nhưng vẫn phải giữ nguyên** volume `./data` (chứa `database.db` + `master.key`).
 Mất mount này = tạo DB mới = mất dữ liệu, dù image đúng.
 
+## 5t. HIỆN TRẠNG v1 TRÊN SERVER (đo thật, chưa nâng cấp)
+
+Bạn muốn mình xem v1 thật để sau này viết lệnh nâng cấp cho đúng. Đây là số liệu
+**đo trực tiếp trên server** (không suy đoán). **Chưa thay đổi gì trên server.**
+
+### Môi trường
+```
+Ubuntu 24.04.4 LTS, aarch64, 4 vCPU, 23 GB RAM, / còn trống 105 GB
+docker buildx v0.33.0 (build ARM64 ngay trên server được)
+```
+
+### Cách v1 chạy — DOCKER, KHÔNG phải systemd
+Đây là điểm quan trọng nhất: `scripts/upgrade-v1-to-v2.sh` **không dùng được** trên
+server này vì nó giả định chạy binary trực tiếp qua systemd.
+
+| | |
+|---|---|
+| Thư mục dự án | `/home/ubuntu/drive-new` (**không phải** `~/drive`) |
+| Compose | `/home/ubuntu/drive-new/docker-compose.yml` |
+| Image | `drive:v6` (482 MB, build 5 tháng trước) |
+| Container | `drive`, uptime 13 ngày |
+| Port | `127.0.0.1:8091:8091` (chỉ nghe localhost — có cloudflared riêng) |
+| Mount | `./data:/app/data` |
+| User trong container | `65532:65532` |
+
+Có thêm container `telecloud-tunnel` (cloudflared) và `desktop-nginx-1` — **không đụng tới**.
+
+### Dữ liệu thật (quy mô lớn — cần cẩn thận)
+```
+files          58,934   (active 58,934 — không có thùng rác)
+child_accounts     14
+settings           25
+tg_sessions        21
+database.db      22 MB
+master.key       64 B   ← CÓ, nên nâng cấp an toàn
+data/            1.1 GB
+```
+
+### Git trên server
+| | |
+|---|---|
+| Repo | `/home/ubuntu/drive-new` |
+| Branch | `drive-rebuild` |
+| HEAD | `0d7ff192f9a51e308ac676e980039e7872856c06` |
+| Remote `origin` | `https://github.com/anonyloveme/drivecloud1.git` |
+
+**Đã push 18 commit còn thiếu** lên `drivecloud1` (branch `drive-rebuild`):
+`4b04529..0d7ff19`. Xác minh `git ls-remote` = `0d7ff192...` = HEAD. Khớp.
+
+Cách push **không để lại token** trên server: truyền qua biến môi trường trong đúng
+lệnh, không ghi `~/.git-credentials`. Đã kiểm: `git config --get credential.helper`
+trống, `grep ghp_ .git/config` = 0.
+
+### Lệnh nâng cấp ĐÚNG cho server này (Docker, ARM64)
+
+Khác hẳn bản systemd. Không dùng `upgrade-v1-to-v2.sh`.
+
+```bash
+# 1. Trên server: sao lưu dữ liệu ra ngoài ./data (đường lùi)
+cd /home/ubuntu/drive-new
+STAMP=$(date +%Y%m%d-%H%M%S)
+mkdir -p ~/db-backup
+sqlite3 data/database.db ".backup ~/db-backup/db-$STAMP.db"
+cp data/master.key ~/db-backup/master-$STAMP.key
+ls -lh ~/db-backup/          # phải thấy 2 file
+
+# 2. Cập nhật code v2 vào chỗ build
+#    (git pull, hoặc copy source từ máy dev)
+
+# 3. Build ảnh ARM64 NGAY TRÊN SERVER — v2 build từ web-next/dist
+docker build -t drive:v8 .
+
+# 4. Chỉ khi build xong mới đổi tag (giảm downtime)
+sed -i 's|image: drive:v6|image: drive:v8|' docker-compose.yml
+
+# 5. Thay container — downtime ~10-20 giây
+docker compose up -d
+
+# 6. Kiểm tra
+docker logs drive --tail 30
+curl -s -o /dev/null -w '%{http_code}
+' http://127.0.0.1:8091/
+```
+
+**Rollback (quay lại v1 tức thì):**
+```bash
+cd /home/ubuntu/drive-new
+sed -i 's|image: drive:v8|image: drive:v6|' docker-compose.yml
+docker compose up -d
+# dữ liệu chưa bị đổi cấu trúc nên không cần khôi phục DB ở bước này;
+# chỉ khi DB hỏng thật mới cần:
+#   cp ~/db-backup/db-$STAMP.db data/database.db
+#   cp ~/db-backup/master-$STAMP.key data/master.key
+```
+
+### Vì sao nâng cấp Docker KHÔNG cần script
+Script kia làm 4 việc: sao lưu, dừng service, đổi binary, khởi động. Với Docker thì
+`docker compose up -d` đã tự dừng/tạo container, còn dữ liệu nằm ở `./data` **ngoài**
+image nên không bị đụng. Chỉ cần giữ 2 điều kiện:
+1. **Không bỏ mount `./data`** — bỏ là tạo DB mới, mất 58,934 file.
+2. **Giữ `master.key`** — thiếu là rơi Setup Mode, mất cấu hình Telegram (đã tái hiện ở §5s).
+
+### Chưa làm (theo yêu cầu của bạn — tạm dừng)
+Không build, không đổi image, không đụng container. v1 vẫn chạy `drive:v6` bình thường.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

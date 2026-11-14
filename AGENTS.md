@@ -32,6 +32,22 @@
    Không chờ user nhắc. Ghi kèm: lệnh đã chạy, kết quả test (pass/total), bug đã sửa +
    nguyên nhân gốc, và bẫy mới gặp. Đặt mục mới theo thứ tự `5h`, `5i`, `5j`…
 
+## Server production (đã đo thật, xem HANDOFF §5t)
+
+```
+Ubuntu 24.04.4 LTS, aarch64, 4 vCPU / 23 GB RAM
+~/drive-new  — Docker compose, image drive:v6, container "drive"
+              mount ./data:/app/data, port 127.0.0.1:8091
+DỮ LIỆU: 58,934 file, 14 child, 21 tg_sessions, database.db 22 MB, master.key CÓ
+Git: branch drive-rebuild, origin = github.com/anonyloveme/drivecloud1
+```
+
+- **Chạy Docker, KHÔNG phải systemd** → `scripts/upgrade-v1-to-v2.sh` không áp dụng được.
+  Nâng cấp = `docker build -t drive:v8 .` rồi đổi `image:` rồi `docker compose up -d`.
+- **Không bao giờ bỏ mount `./data`** và **luôn giữ `master.key`** (xem mục dưới).
+- Đừng đụng container `telecloud-tunnel` / `desktop-nginx-1`.
+- Docker build trên server phải là ARM64 (`docker build` mặc định đã đúng vì là native).
+
 ## Nâng cấp v1 → v2 (giữ nguyên dữ liệu)
 
 Repo có sẵn `scripts/upgrade-v1-to-v2.sh` (có sao lưu) và `scripts/upgrade-inplace.sh`.
