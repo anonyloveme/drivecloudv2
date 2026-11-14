@@ -820,6 +820,72 @@ DB sau test: **155 active / 0 trash**.
 - So sánh "đã mở folder chưa" phải dựa vào **số item trên breadcrumb** (`N items`),
   không dựa vào số phần tử `div.group` (folder rỗng vẫn >0).
 
+## 5p. ĐÃ XONG — `docker build` THẬT (lần đầu kiểm chứng được image)
+
+Trước đây Docker daemon không khởi động được nên image **chưa từng chạy thử**. Nay đã
+build và chạy thật trên Docker Desktop 29.5.2.
+
+### Kết quả build
+
+```
+docker build -t drive:v8 .      → OK, 450 MB
+docker compose up                → running, 3 công cụ "Enabled"
+```
+
+Đã xác nhận **bên trong image**:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `yt-dlp --version` | 2026.10.26 |
+| `ffmpeg -version` | 6.1.2 |
+| `aria2c --version` | 1.37.0 |
+| `node --version` | v22.23.5 (JS runtime cho yt-dlp) |
+| UI nhúng trong binary | 25 tham chiếu `web-next/dist`, 7 asset |
+| Bảng khởi động | FFmpeg / YouTube-DLP / Torrent = **Enabled** |
+| Đăng nhập + danh sách file thật | 25 dòng, không lỗi JS |
+| `/v2/setup`, `/v2/login`, asset JS/CSS | 200, không 404 |
+
+### BUG THẬT #16 — `docker run` tối giản làm container CHẾT NGAY
+
+Triệu chứng:
+
+```
+failed to connect to write database: unable to open database file (14)
+exit=1
+```
+
+Nguyên nhân: image chạy bằng user `nonroot` (UID 65532), nhưng `/app` thuộc `root:root`
+quyền 755. `DATABASE_PATH` mặc định là `database.db` (tương đối với `/app`) → không
+tạo được file. Chỉ `/app/data` là ghi được.
+
+`docker-compose.yml` **có** đặt `DATABASE_PATH=/app/data/database.db` nên đường deploy
+qua compose không lộ lỗi này. Nhưng `docker run -p 8091:8091 drive:v8` (cách nhiều người
+dùng, và cách README hay hướng dẫn) thì chết ngay.
+
+Sửa trong `Dockerfile`:
+
+```dockerfile
+RUN mkdir -p /app/data/thumbs /app/data/temp && chown -R 65532:65532 /app/data
+ENV DATABASE_PATH=/app/data/database.db
+ENV THUMBS_DIR=/app/data/thumbs
+ENV TEMP_DIR=/app/data/temp
+```
+
+Tạo sẵn `thumbs/` + `temp/` ở build time để **named volume rỗng** thừa hưởng đúng quyền.
+
+Đã kiểm chứng 3 cách mount đều `running exit=0`, HTTP 200:
+
+1. `docker run` **không** `-e`, không `-v`
+2. named volume `-v drive-vol:/app/data`
+3. bind mount thư mục host **rỗng**
+
+### Lưu ý cho lần deploy
+
+- `docker-compose.yml` vẫn ghi `image: drive:v6`. Nay image đúng là **`drive:v8`** —
+  sửa lại trước khi deploy.
+- Build mất ~3–4 phút (npm ci + vue-tsc + go build + apk). Các lần sau dùng cache.
+- Nên build trên máy có ≥8 GB RAM cho container Docker; đã cấu hình 7.6 GB và vẫn OK.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

@@ -77,6 +77,7 @@ grep -E "FFmpeg|YouTube-DLP|Torrent" .run/server-2.log   # phải thấy 3 dòng
  13. Đặt tên folder torrent sai.
  14. `@click.stop` chặn click vào tên file → không chọn được.
  15. Shift+click chọn theo thứ tự **gốc**, không theo thứ tự **đã sắp xếp**.
+ 16. `docker run` tối giản chết ngay: `/app` của root, tiến trình nonroot → không tạo được DB.
   6. `IsValidTorrentInput` nhận mọi chuỗi `magnet:` → nay đòi info-hash hợp lệ, 400.
   7. Tên folder torrent lấy theo đường dẫn temp → nay `Big Buck Bunny` đúng.
   8. **`/api/proxy/image` là SSRF mở** (chỉ dựa vào Content-Type) → nay 403 + `SafeHTTPClient`.

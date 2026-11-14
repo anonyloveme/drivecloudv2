@@ -1,6 +1,6 @@
 services:
   drive:
-    image: drive:v6
+    image: drive:v8
     container_name: drive
     restart: unless-stopped
     ports:

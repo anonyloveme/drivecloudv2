@@ -44,8 +44,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X main.version=${VERSION} -X telecloud/config.DefaultAPIIDStr=${DEFAULT_API_ID} -X telecloud/config.DefaultAPIHash=${DEFAULT_API_HASH}" \
     -o telecloud .
 
-# Create data directory and set permissions for the nonroot user (UID 65532)
-RUN mkdir -p /app/data && chown 65532:65532 /app/data
+# Create data subdirectories and hand them to the nonroot user. Doing this at
+# build time means an empty named volume inherits the right ownership.
+RUN mkdir -p /app/data/thumbs /app/data/temp && chown -R 65532:65532 /app/data
 
 
 # ============================================================
@@ -77,6 +78,13 @@ RUN apk add --no-cache ca-certificates tzdata ffmpeg python3 aria2 wget nodejs \
 ENV TORRENT_PATH=/usr/bin/aria2c
 ENV YTDLP_PATH=/usr/local/bin/yt-dlp
 ENV FFMPEG_PATH=/usr/bin/ffmpeg
+
+# Data paths MUST point inside /app/data, the only directory the nonroot user can
+# write to (/app itself is root-owned 755). Without these, `docker run` without
+# extra -e flags dies on startup with "unable to open database file".
+ENV DATABASE_PATH=/app/data/database.db
+ENV THUMBS_DIR=/app/data/thumbs
+ENV TEMP_DIR=/app/data/temp
 
 # Copy the compiled binary (assets are embedded via go:embed)
 COPY --from=builder /app/telecloud /app/telecloud
