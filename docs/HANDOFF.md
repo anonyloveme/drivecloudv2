@@ -953,6 +953,79 @@ Hồi quy: `drive_sel.mjs` 14/14, `sweep.mjs` 105/105, flow1/4/9/13 xanh,
 - Sau khi bấm, nhãn nút **đổi thành "Zipping..."**, nên `locator('button:has-text("Download")')`
   mất element. Phải giữ tham chiếu tới element (`window.__dl`) rồi đọc thuộc tính.
 
+## 5r. ĐÃ XONG — Kiểm tra tải ZIP trên MOBILE (phát hiện 2 lỗi nút chọn)
+
+Bạn yêu cầu test lại chức năng tải nhiều mục trên mobile. Test phát hiện **2 vấn đề
+thật** trên nút thao tác hàng loạt (bulk action) khi ở màn hình hẹp.
+
+### BUG THẬT #18 — nút hàng loạt quá nhỏ khi chạm trên điện thoại
+
+Số đo trên iPhone 13 trước khi sửa:
+
+| Nút | Kích thước | Vấn đề |
+|---|---|---|
+| Download | **38 × 26 px** | nhỏ hơn chuẩn chạm 44 px |
+| Delete | **38 × 26 px** | như trên |
+| Bỏ chọn (X) | **32 × 32 px** | như trên |
+| Select all | **38 × 26 px** | như trên |
+
+Nguyên nhân: các nút dùng `!py-1.5` + `!h-8` cố định cho desktop, không có biến thể
+mobile. Trên điện thoại, vùng chạm 26 px cao rất dễ trượt sang nút bên cạnh — và
+nút Delete nằm ngay cạnh nút Download.
+
+Sửa trong `FileToolbar.vue`: thêm `min-h-11` (44 px) cho 3 nút và
+`!h-11 !w-11 sm:!h-8 sm:!w-8` cho nút X. Desktop giữ nguyên (`sm:min-h-0`).
+
+Nay đo lại: **38 × 44 px** — đạt chuẩn chạm.
+
+### BUG THẬT #19 — nút chỉ có icon, không có nhãn cho trình đọc màn hình
+
+`<span class="hidden sm:inline">` ẩn chữ trên mobile. Trước khi sửa, các nút có
+`innerText` **rỗng** và không có `aria-label` → trình đọc màn hình chỉ đọc "button".
+
+Sửa: thêm `:aria-label` + `:title` cho Download, Delete, Bỏ chọn, Select all.
+
+### Đã kiểm chứng thực tế trên mobile
+
+`zip_mobile.mjs` — iPhone 13, **10/10**:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Không tràn ngang | `ov=0` |
+| Có checkbox | 25 ô |
+| Chạm 3 ô → "3 selected" | ✅ |
+| Nút Download tồn tại + `aria-label="Download"` | 38 × 44 |
+| Nút đủ cao để chạm (≥32 px) | ✅ 44 px |
+| Hiện trạng thái "Zipping..." + disabled + aria-busy | ✅ |
+| Nút bị khoá khi đang nén | ✅ |
+| 3 mục → ZIP thật | magic `504b0304`, **2.77 MB**, **21.1 s** |
+| Không tràn ngang khi đang nén | `ov=0` |
+| Không lỗi JS | ✅ |
+
+`zip_mobile2.mjs` — đa thiết bị:
+
+| Thiết bị | Chọn 2 | Kích thước nút | Nhận ZIP | Tràn ngang |
+|---|---|---|---|---|
+| iPhone SE (375×667) | ✅ | 38 × 44 | ✅ 2.73 MB | `ov=0` |
+| Pixel 5 (393×851) | ✅ | 38 × 44 | ✅ 2.73 MB | `ov=0` |
+| iPad mini (1280×720) | ✅ | 104 × 28 | ✅ 2.73 MB | `ov=0` |
+
+**iPad mini 28 px là ĐÚNG, không phải lỗi**: `devices['iPad mini']` cho viewport
+**1280×720** → rơi vào nhánh `sm:` (desktop layout có chuột), không phải mobile.
+
+Hồi quy sau khi sửa: `zip_b.mjs` **14/14**, `drive_sel.mjs` **14/14**, `sweep.mjs`
+**105/105**, `go vet` + `go test` sạch.
+
+### Bẫy khi test mobile
+
+- `devices['iPad mini']` trả viewport **1280×720** (không phải 768×1024). Muốn test
+  đúng layout tablet phải tự đặt `viewport: {width:768, height:1024}`.
+- `touchscreen.tap` cần `hasTouch: true`. `devices['iPad mini']` **không** bật sẵn →
+  lỗi `hasTouch must be enabled`. Kiểm tra bằng `'ontouchstart' in window` rồi chọn
+  `tap` hay `mouse.click`.
+- Trên mobile, nhãn nút bị **ẩn bằng CSS** (`hidden sm:inline`) nên
+  `innerText` rỗng. Phải tìm nút bằng `aria-label`/`title`, không bằng `has-text`.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)
@@ -1002,6 +1075,18 @@ Hồi quy: `drive_sel.mjs` 14/14, `sweep.mjs` 105/105, flow1/4/9/13 xanh,
 - **Không nuốt lỗi**: `catch {}` rỗng làm bug vô hình. Luôn `console.error`.
 - File test Office: dùng `.run/fmt/test-border.docx` khi cần kiểm tra viền bảng
   (`python-docx` mặc định không có `tblBorders`).
+- **DOCX/XLSX/PPTX cũng có magic `504b0304`** vì bản thân chúng là file ZIP. Muốn
+  kiểm "file lẻ không bị nén" phải chọn ảnh/video, không chọn file Office.
+- **Mobile ẩn nhãn nút bằng CSS** (`hidden sm:inline`) → `innerText` rỗng. Tìm nút
+  bằng `aria-label`/`title`, không dùng `has-text`.
+- **`devices['iPad mini']` cho viewport 1280×720**, không phải 768×1024 — rơi vào
+  layout desktop. Và nó **không** bật `hasTouch` → `touchscreen.tap` báo lỗi.
+- Chuẩn chạm tối thiểu **44 px**; dùng `min-h-11` cho nút mobile thay vì `!h-8`.
+- **Playwright mất locator khi nhãn đổi**: nút Download đổi thành "Zipping..." sau khi
+  bấm → `locator('button:has-text("Download")')` hết khớp. Giữ tham chiếu element
+  (`window.__dl`) rồi đọc thuộc tính.
+- Nút tải của một dòng nằm trong menu **Actions** (hover mới hiện), nhãn
+  "Download Folder (.zip)" / "Download file" — không phải nút trên dòng.
 - Không bao giờ để token GitHub vào `.git/config` (dùng inline).
 - Server Oracle: `ssh ubuntu@hamhamdodo272`, app `/home/ubuntu/drive-new`, container `drive`. **Hiện KHÔNG dùng.**
 - **3 binary phụ mặc định `disabled`**: `YTDLP_PATH`, `FFMPEG_PATH`, `TORRENT_PATH`. Không

@@ -32,20 +32,32 @@ const { t } = useI18n()
         {{ t('files.n_selected', { n: selectedCount }) }}
       </span>
       <button
-        class="btn-soft !px-3 !py-1.5 text-xs"
+        class="btn-soft min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
         :disabled="isZipping"
         :aria-busy="isZipping"
+        :aria-label="isZipping ? t('files.zipping') : t('download')"
+        :title="isZipping ? t('files.zipping') : t('download')"
         @click="emit('downloadSelected')"
       >
         <Loader2 v-if="isZipping" :size="14" class="animate-spin" />
         <Download v-else :size="14" />
         <span class="hidden sm:inline">{{ isZipping ? t('files.zipping') : t('download') }}</span>
       </button>
-      <button class="btn-danger !px-3 !py-1.5 text-xs" @click="emit('deleteSelected')">
+      <button
+        class="btn-danger min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
+        :aria-label="t('delete')"
+        :title="t('delete')"
+        @click="emit('deleteSelected')"
+      >
         <Trash2 :size="14" />
         <span class="hidden sm:inline">{{ t('delete') }}</span>
       </button>
-      <button class="icon-btn !h-8 !w-8" :title="t('clear')" @click="emit('clearSelection')">
+      <button
+        class="icon-btn !h-11 !w-11 sm:!h-8 sm:!w-8"
+        :title="t('clear')"
+        :aria-label="t('clear')"
+        @click="emit('clearSelection')"
+      >
         <X :size="15" />
       </button>
     </template>
@@ -79,8 +91,9 @@ const { t } = useI18n()
       <!-- Chọn tất cả: v1 chỉ có tick từng ô, không có nút này -->
       <button
         v-if="totalCount > 0"
-        class="btn-soft !px-3 !py-1.5 text-xs"
+        class="btn-soft min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
         :title="t('files.select_all')"
+        :aria-label="t('files.select_all')"
         @click="emit('selectAll')"
       >
         <CheckSquare :size="14" />
