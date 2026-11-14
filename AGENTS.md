@@ -32,6 +32,20 @@
    Không chờ user nhắc. Ghi kèm: lệnh đã chạy, kết quả test (pass/total), bug đã sửa +
    nguyên nhân gốc, và bẫy mới gặp. Đặt mục mới theo thứ tự `5h`, `5i`, `5j`…
 
+## Nâng cấp v1 → v2 (giữ nguyên dữ liệu)
+
+Repo có sẵn `scripts/upgrade-v1-to-v2.sh` (có sao lưu) và `scripts/upgrade-inplace.sh`.
+Chi tiết: `docs/check-and-deploy-arm64.md` §17, §20; đã kiểm chứng — `docs/HANDOFF.md` §5s.
+
+- **BẮT BUỘC giữ `master.key`** cạnh database. Thiếu nó → app tự tạo key mới, không
+  giải mã được `enc:v1:...`, rơi vào Setup Mode và mất toàn bộ cấu hình Telegram
+  dù file còn nguyên. Đã tái hiện lỗi này bằng test.
+- Schema v2 nâng cấp tại chỗ: `migrateSQLite()` chạy `ALTER TABLE ... ADD COLUMN`
+  trong `DB.Exec` **không kiểm lỗi**, nên DB v1 dùng được trực tiếp, không cần
+  chuyển đổi. Đã test: 155 file / 2 child / 21 settings giữ nguyên.
+- Nếu server chạy **Docker**: không cần script, chỉ đổi `image:` rồi
+  `docker compose up -d`. Nhưng **không được bỏ mount `./data`**.
+
 ## Chạy dev
 
 ```bash

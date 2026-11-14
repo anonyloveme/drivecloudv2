@@ -1026,6 +1026,108 @@ Hồi quy sau khi sửa: `zip_b.mjs` **14/14**, `drive_sel.mjs` **14/14**, `swee
 - Trên mobile, nhãn nút bị **ẩn bằng CSS** (`hidden sm:inline`) nên
   `innerText` rỗng. Phải tìm nút bằng `aria-label`/`title`, không bằng `has-text`.
 
+## 5s. ĐÃ XONG — Kiểm chứng nâng cấp v1 → v2 KHÔNG MẤT DỮ LIỆU
+
+Yêu cầu gốc của bạn: nâng cấp từ v1 đang chạy trên Oracle A1 lên v2 **mà không mất
+hoặc reset dữ liệu**. Repo đã có sẵn 2 script và 1 chương tài liệu cho việc này; đợt
+này mình **kiểm chứng lại bằng test thật** thay vì chỉ đọc script.
+
+### Hai script có sẵn
+
+| Script | Khi nào dùng |
+|---|---|
+| `scripts/upgrade-v1-to-v2.sh` | **Mặc định.** Có sao lưu DB + `master.key` trước khi đổi |
+| `scripts/upgrade-inplace.sh` | DB quá lớn, không đủ chỗ sao lưu. Không sao lưu, giữ nguyên tại chỗ |
+
+Chi tiết đầy đủ ở `docs/check-and-deploy-arm64.md` §17 và §20.
+
+### Vì sao an toàn — đã kiểm trong code
+
+`database/db.go` → `migrateSQLite()` chạy `ALTER TABLE ... ADD COLUMN` và
+`CREATE TABLE IF NOT EXISTS` cho **mọi** cột/bảng mà v2 cần thêm. Tất cả đều là
+`DB.Exec(...)` **không kiểm tra lỗi** → trên DB v1 đã có cột đó, lỗi "duplicate
+column" bị bỏ qua, không làm script dừng. Nhờ vậy chạy v2 trên DB v1 là nâng cấp
+tại chỗ, không cần chuyển đổi dữ liệu.
+
+### Đã kiểm chứng thật (dựng DB "dạng v1" rồi chạy v2 lên)
+
+Tạo bản sao DB rồi **cố ý gỡ** những gì v2 thêm (`user_settings`, `tg_sessions`,
+cột `share_password`/`share_views`/`share_downloads`, các cột `s3_*`,
+`webdav_enabled`, `api_enabled`, `force_password_change`), sau đó chạy v2:
+
+| Kiểm tra | Trước | Sau khi chạy v2 |
+|---|---|---|
+| Số file | 155 | **155** (nguyên vẹn) |
+| Child account | 2 | **2** |
+| Settings | 21 | **21** |
+| Cột bảng `files` | 12 | **15** (tự thêm 3) |
+| Cột `child_accounts` | 6 | **11** (tự thêm 5) |
+| Bảng `user_settings` | không có | **đã tạo** |
+| Bảng `tg_sessions` | không có | **đã tạo** |
+
+Chạy trên **DB thật** (có đủ `tg_sessions`): không có dòng "Setup is incomplete",
+không rơi Maintenance Mode. `v1upgrade.mjs` **4/4**:
+
+- Đăng nhập bằng tài khoản admin của v1 → vào `/` được
+- Danh sách file v1 còn nguyên (25 dòng ở thư mục gốc)
+- `GET /api/users` → 200, thấy 2 child account cũ
+- Không lỗi JS
+
+### RỦI RO LỚN NHẤT — đã tái hiện được: mất `master.key`
+
+Đây là thứ duy nhất có thể làm "mất toàn bộ cấu hình" dù database còn nguyên.
+Test thật: chạy v2 trên DB đầy đủ nhưng **không có `master.key`** →
+
+```
+[MasterKey] Auto-generated secure master key and saved to master.key
+Setup is incomplete. Starting in Setup Mode.
+GET /files -> 302   (bị đẩy sang trang setup)
+```
+
+App **tự tạo key mới**, không giải mã được `enc:v1:...` → `api_id = 0` → Setup Mode.
+Toàn bộ `api_id`, `api_hash`, `bot_tokens`, `gdrive_oauth_*`, `s3_*` coi như mất.
+**Cả `upgrade-v1-to-v2.sh` và `upgrade-inplace.sh` đều chặn/cảnh báo điểm này.**
+
+### Quy trình nâng cấp trên Oracle A1 (Ubuntu, ARM64)
+
+```bash
+# 1. Build binary ARM64 (trên máy có Docker, hoặc ngay trên server)
+docker buildx build --platform linux/arm64 -t drive:v8 --load .
+#    hoặc trên server: go build -o telecloud-v2 .
+
+# 2. Copy binary lên server, đặt cạnh binary cũ
+scp telecloud-v2 ubuntu@<server>:~/drive/telecloud-v2
+
+# 3. Trên server: kiểm tra master.key CÓ THẬT
+ls -l ~/drive/master.key ~/drive/database.db
+
+# 4. Chạy script (tự sao lưu rồi mới đổi)
+cd ~/drive && chmod +x upgrade-v1-to-v2.sh && ./upgrade-v1-to-v2.sh
+
+# 5. Mở web bằng Ctrl+Shift+R để xoá cache
+```
+
+Quay lại v1 nếu cần:
+```bash
+cp backups/db-<stamp>.db database.db
+cp backups/master-<stamp>.key master.key
+mv telecloud.v1-<stamp> telecloud
+```
+
+### Lưu ý riêng cho đường Docker
+
+Script trên giả định **chạy binary trực tiếp**. Nếu server đang chạy v1 bằng Docker
+(`docker-compose.yml`, container `drive`), thì không cần script — chỉ cần:
+
+```bash
+docker compose down
+# sửa image: drive:v8 trong docker-compose.yml
+docker compose up -d
+```
+
+**Nhưng vẫn phải giữ nguyên** volume `./data` (chứa `database.db` + `master.key`).
+Mất mount này = tạo DB mới = mất dữ liệu, dù image đúng.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)
