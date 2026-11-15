@@ -29,7 +29,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   click: [file: FileItem, event: MouseEvent]
-  dblclick: [file: FileItem]
+  dblclick: [file: FileItem, event?: MouseEvent]
   /** Click vào tên/icon/thumbnail -> mở file (giống Google Drive). */
   open: [file: FileItem]
   /** Tích/bỏ tích checkbox — chọn nhiều không cần giữ Ctrl. */
@@ -147,17 +147,13 @@ const CONTEXT_MENU_HEIGHT = 220
  * để trình duyệt tự phân biệt "chạm" và "vuốt cuộn" (khi cuộn, browser
  * không bắn click nên không bị chọn nhầm file).
  */
-function openRow(file: FileItem) {
-  emit('dblclick', file)
-}
-
 function onRowClick(file: FileItem, e: MouseEvent) {
   // Desktop: click chỉ chọn (Ctrl/Shift multi-select), double-click mới mở
   emit('click', file, e)
 }
 
-function onRowDblClick(file: FileItem) {
-  emit('dblclick', file)
+function onRowDblClick(file: FileItem, e: MouseEvent) {
+  emit('dblclick', file, e)
 }
 
 /**
@@ -171,7 +167,7 @@ function onNameClick(file: FileItem, e: MouseEvent) {
     return
   }
   e.stopPropagation()
-  openRow(file)
+  emit('dblclick', file, e)
 }
 
 /**
@@ -184,7 +180,7 @@ function onIconClick(file: FileItem, e: MouseEvent) {
     return
   }
   e.stopPropagation()
-  openRow(file)
+  emit('dblclick', file, e)
 }
 
 function openRowMenu(file: FileItem, event: MouseEvent) {
@@ -218,7 +214,7 @@ function onContextAction(action: string) {
 
   switch (action) {
     case 'open':
-      emit('dblclick', file)
+      emit('dblclick', file, undefined)
       break
     case 'rename':
       emit('rename', file)
@@ -301,7 +297,7 @@ function onContextAction(action: string) {
             : 'hover:bg-slate-50 dark:hover:bg-white/[0.04]'
         "
         @click="onRowClick(file, $event)"
-        @dblclick="onRowDblClick(file)"
+        @dblclick="onRowDblClick(file, $event)"
         @contextmenu.prevent="openRowMenu(file, $event)"
       >
         <!-- Checkbox: cách chọn rõ ràng, không cần phím như v1. Luôn hiện

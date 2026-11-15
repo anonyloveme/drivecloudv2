@@ -1515,6 +1515,61 @@ Phát hiện vì 3/3 thiết bị đều fail "dialog ở trạng thái TẠO M�
 - Tên nút là **`Create & Copy Link`** (locale `share_create_btn`), không phải "Create link".
 - Mục Actions menu là **`Create Share Link`**, không phải "Chia sẻ"/"Share".
 
+## 5y. ĐÃ XONG — Bug #23: click nhanh vào folder làm nhảy 2 cấp
+
+**Triệu chứng (user báo):** "khi click nhanh thì tự dưng lại vào thẳng 2 folder luôn...
+nhất là click nhanh vào folder", dù folder con đó không được chủ định mở.
+
+### Tái hiện được
+Cây test: `/Photos` có `2024` (dòng 1, y≈344) và `thumbs` (dòng 2, y≈400);
+`/Photos/2024` có `Summer` (dòng 1, y≈**344** — **trùng khít** với `2024`).
+
+Bấm nhanh 2 lần vào dòng 1 của `/Photos`:
+
+```
+click 1  -> handleDblClick 2024   currentPath=/Photos
+click 2  -> handleDblClick Summer currentPath=/Photos/2024
+URL cuối: /?path=/Photos/2024/Summer      <-- 2 cấp trong 1 cú bấm nhanh
+```
+
+**Nguyên nhân:** hai cú click là hai sự kiện riêng. Cú 1 mở `2024`; danh sách mới hiện
+ra gần như tức thì và `Summer` nằm **đúng toạ độ cũ**; cú 2 — vốn nhắm `2024` — rơi
+trúng `Summer` và mở luôn cấp 2. Người dùng không hề chủ định mở folder trong.
+
+Đây là **va chạm toạ độ khi danh sách vừa đổi**, không phải double-click bị xử lý 2 lần
+(đã đo: mỗi cú click chỉ gọi `handleDblClick` 1 lần).
+
+### Sửa (`FilesView.vue`)
+- `navigateTo(path, from?)`: ghi nhớ **thời điểm** và **toạ độ** của cú bấm đã mở folder.
+- `isStrayOpen(at?)`: trả true khi cú bấm mới tới trong **500 ms** VÀ lệch dưới **12 px**
+  so với cú trước → coi là cú bấm "dư", bỏ qua.
+- `navigateTo` cũng **thoát sớm** nếu `path` không đổi (trước đây replace vô ích).
+- `FileTable`/`FileGrid` truyền thêm `MouseEvent` qua emit `dblclick`/`open` để có toạ độ.
+- `quickLook.show()` mở folder cũng áp guard (không có toạ độ → chỉ so thời gian).
+- Xoá `openRow()` trong `FileTable` (không còn dùng sau khi tách emit).
+
+**Vì sao theo TOẠ ĐỘ chứ không chỉ theo thời gian:** guard thuần thời gian (450 ms) đã
+thử và **chặn nhầm** — người dùng cố ý bấm folder con ở chỗ khác ngay sau khi vào cũng
+bị nuốt. Số liệu quyết định: `2024` và `Summer` cùng `y=344` (trùng khít → phải chặn),
+còn `thumbs`/`a.txt` ở `y=400` (khác chỗ → phải cho qua). Ngưỡng 12 px đủ tách hai nhóm.
+
+### Kiểm chứng
+| Test | Kết quả |
+|---|---|
+| `clickguard.mjs` (PC + iPhone 13 + Pixel 5) | **9/9** — click nhanh 2 lần → **chỉ 1 cấp**; click chỗ khác trong 500 ms **vẫn có tác dụng**; click bình thường vẫn mở |
+| `sweep.mjs` | **105/105** |
+| `drive_sel` · `search_ui` · `search_mobile` · `quicklook` · `quicklook_mobile` · `upfolder` | 14 · 8 · 9 · 8 · 21 · 7 — 0 fail |
+| `share_ui` · `share_e2e` · `share_expiry` | 24 · 6 · 11 — 0 fail |
+| `go vet` + `go test ./...` | xanh |
+
+### Bẫy đã vấp (ghi lại)
+- 15 biến thể click/double-click **không** tái hiện được cho tới khi dùng đúng cây có
+  folder con **trùng toạ độ** với folder cha. Muốn tái hiện phải dựng dữ liệu "dòng 1
+  của thư mục con nằm đúng chỗ dòng 1 của thư mục cha".
+- Phải instrument bằng `console.log` trong `handleDblClick` để biết **tên file thật**
+  đang được mở ở mỗi cú bấm; nếu chỉ nhìn URL cuối thì không phân biệt được "1 cú bấm
+  mở 2 cấp" với "2 cú bấm chủ ý vào 2 folder".
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 0. ~~4 tính năng mới~~ ✅ — tìm kiếm toàn cục (§5u), upload cả thư mục (§5v),

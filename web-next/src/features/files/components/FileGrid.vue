@@ -13,9 +13,9 @@ defineProps<{
 
 const emit = defineEmits<{
   click: [file: FileItem, event: MouseEvent]
-  dblclick: [file: FileItem]
+  dblclick: [file: FileItem, event?: MouseEvent]
   /** Click vào tên/icon/thumbnail -> mở file (giống Google Drive). */
-  open: [file: FileItem]
+  open: [file: FileItem, event?: MouseEvent]
   /** Tích/bỏ tích checkbox — chọn nhiều không cần giữ Ctrl. */
   toggle: [file: FileItem]
   contextMenu: [file: FileItem, event: MouseEvent]
@@ -26,7 +26,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 // Tap tren mobile = mo (giong v1). Desktop dung double-click.
-const openTile = (file: FileItem) => emit('open', file)
+const openTile = (file: FileItem, e?: MouseEvent) => emit('open', file, e)
 
 /**
  * Vùng chọn của tile (viền/khung, không phải thumbnail hay tên) -> chọn.
@@ -43,7 +43,7 @@ function onThumbClick(file: FileItem, e: MouseEvent) {
     return
   }
   e.stopPropagation()
-  openTile(file)
+  openTile(file, e)
 }
 
 function formatBytes(bytes: number): string {
@@ -77,7 +77,7 @@ function formatBytes(bytes: number): string {
           : 'border-slate-200/80 hover:border-primary-200 dark:border-white/10 dark:hover:border-primary-400/30'
       "
       @click="onTileClick(file, $event)"
-      @dblclick="emit('dblclick', file)"
+      @dblclick="emit('dblclick', file, $event)"
       @contextmenu.prevent="emit('contextMenu', file, $event)"
     >
       <!-- Checkbox chọn: luôn hiện để biết đã chọn gì (giống v1) -->

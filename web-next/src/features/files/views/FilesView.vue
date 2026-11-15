@@ -53,8 +53,41 @@ const currentPath = computed({
   },
 })
 
-function navigateTo(path: string) {
+/**
+ * Chống "mở 2 cấp trong 1 cú bấm nhanh".
+ *
+ * Vì sao cần: sau khi mở folder, danh sách mới hiện ra gần như tức thì và các mục
+ * con nằm ĐÚNG toạ độ của mục vừa bấm. Người dùng bấm nhanh 2 lần (hoặc double-click
+ * hụt nhịp) thì cú thứ hai — vốn nhắm folder NGOÀI — rơi trúng folder CON ở cùng chỗ
+ * và mở luôn cấp 2. Hiện tượng: "tự dưng vào thẳng 2 folder".
+ *
+ * Cách chặn: ghi nhớ cú bấm đã mở folder và toạ độ của nó. Nếu cú bấm kế tiếp tới
+ * trong 500 ms VÀ ở gần như cùng toạ độ, coi đó là cú bấm dư và bỏ qua. Chỉ chặn
+ * đúng trường hợp trùng toạ độ, nên người dùng cố ý bấm folder con ở chỗ KHÁC vẫn
+ * mở được ngay.
+ */
+let lastNavAt = 0
+const NAV_GUARD_MS = 500
+const NAV_GUARD_SLOP_PX = 12 // cùng "chỗ" = lệch dưới 12 px
+let lastNavPoint = { x: -1, y: -1 }
+
+function navigateTo(path: string, from?: { x: number; y: number }) {
+  if (path === currentPath.value) return // đã ở đó rồi thì không làm gì
+  lastNavAt = Date.now()
+  lastNavPoint = from ?? { x: -1, y: -1 }
   currentPath.value = path
+}
+
+/**
+ * Cú bấm này có phải "dư" do vừa đổi thư mục không?
+ * Có toạ độ thì so toạ độ; không có (bàn phím, menu) thì chỉ so thời gian.
+ */
+function isStrayOpen(at?: { x: number; y: number }): boolean {
+  if (Date.now() - lastNavAt > NAV_GUARD_MS) return false
+  if (!at) return true
+  const dx = Math.abs(at.x - lastNavPoint.x)
+  const dy = Math.abs(at.y - lastNavPoint.y)
+  return dx <= NAV_GUARD_SLOP_PX && dy <= NAV_GUARD_SLOP_PX
 }
 
 // ──────────────────────────────────────────────
@@ -159,11 +192,13 @@ function confirmDelete() {
   })
 }
 
-function handleDblClick(file: FileItem) {
+function handleDblClick(file: FileItem, e?: MouseEvent) {
   if (file.is_folder) {
+    // Bỏ qua cú bấm "dư" đến ngay sau khi vừa đổi thư mục ở cùng toạ độ.
+    if (isStrayOpen(e ? { x: e.clientX, y: e.clientY } : undefined)) return
     const newPath =
       currentPath.value === '/' ? `/${file.filename}` : `${currentPath.value}/${file.filename}`
-    navigateTo(newPath)
+    navigateTo(newPath, e ? { x: e.clientX, y: e.clientY } : undefined)
   } else if (isPreviewable(file.mime_type, file.filename)) {
     previewFile.value = file
     showPreview.value = true
@@ -230,6 +265,8 @@ const quickLook = {
     if (!file) return
     if (file.is_folder) {
       // Thư mục thì "xem nhanh" là đi vào, giống hành vi click tên.
+      // Quick Look không có toạ độ -> chỉ so thời gian.
+      if (isStrayOpen()) return
       const newPath =
         currentPath.value === '/' ? `/${file.filename}` : `${currentPath.value}/${file.filename}`
       navigateTo(newPath)
