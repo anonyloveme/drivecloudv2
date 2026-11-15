@@ -90,7 +90,8 @@
     "phase_done": "Done",
     "phase_error": "Error",
     "phase_cancelled": "Cancelled",
-    "retry": "Retry"
+    "retry": "Retry",
+    "folder_action": "Upload folder"
   },
   "access_code": "Enter access password...",
   "access_failed": "Access Failed",

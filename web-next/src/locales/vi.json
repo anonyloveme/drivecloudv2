@@ -88,7 +88,8 @@
     "phase_done": "Hoàn tất",
     "phase_error": "Lỗi",
     "phase_cancelled": "Đã hủy",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "folder_action": "Tải thư mục lên"
   },
   "access_code": "Nhập mật khẩu truy cập...",
   "access_failed": "Truy cập thất bại",

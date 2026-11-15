@@ -11,6 +11,7 @@ import type { TaskUpdate } from '@/shared/types'
 import AppSidebar from './AppSidebar.vue'
 import AppTopbar from './AppTopbar.vue'
 import UploadDropOverlay from '@/features/upload/components/UploadDropOverlay.vue'
+import type { RelativeFile } from '@/features/upload/utils/relativePath'
 import UploadPanel from '@/features/upload/components/UploadPanel.vue'
 import ConflictDialog from '@/features/upload/components/ConflictDialog.vue'
 
@@ -60,10 +61,11 @@ const panelCollapsed = ref(true)
 // ──────────────────────────────────────────────
 // Drag-drop handler
 // ──────────────────────────────────────────────
-function handleFileDrop(files: File[]) {
+function handleFileDrop(files: File[] | RelativeFile[], structured = false) {
   const w = window as unknown as Record<string, unknown>
   const path = (w.__currentPath as string) || '/'
-  queue.enqueueFiles(files, path)
+  // structured = true khi kéo cả thư mục -> tạo cây con trước khi upload.
+  queue.enqueueFiles(files, path, { createDirs: structured })
   panelCollapsed.value = false
 }
 

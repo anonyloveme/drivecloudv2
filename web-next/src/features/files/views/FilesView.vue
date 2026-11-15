@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import {
   FolderOpen,
   FolderPlus,
+  FolderUp,
   Globe2,
   LayoutGrid,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
 } from '../composables/useFilesQuery'
 import { useFileSelection } from '../composables/useFileSelection'
 import { useFileSearch } from '../composables/useFileSearch'
+import { fromFileList } from '@/features/upload/utils/relativePath'
 import { downloadUrl } from '../api/filesApi'
 import { useUploadQueue } from '@/features/upload/composables/useUploadQueue'
 import type { FileItem } from '@/shared/types'
@@ -309,11 +311,27 @@ function openFilePicker() {
   fileInputRef.value?.click()
 }
 
+const folderInputRef = ref<HTMLInputElement | null>(null)
+
+function openFolderPicker() {
+  folderInputRef.value?.click()
+}
+
 function handleFileInputChange(e: Event) {
   const input = e.target as HTMLInputElement
   if (!input.files?.length) return
   const picked = Array.from(input.files)
   uploadQueue.enqueueFiles(picked, currentPath.value)
+  if (panelCollapsed) panelCollapsed.value = false
+  input.value = ''
+}
+
+function handleFolderInputChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  if (!input.files?.length) return
+  // webkitRelativePath giữ cấu trúc thư mục -> tạo cây con rồi mới upload.
+  const entries = fromFileList(input.files)
+  uploadQueue.enqueueFiles(entries, currentPath.value, { createDirs: true })
   if (panelCollapsed) panelCollapsed.value = false
   input.value = ''
 }
@@ -390,16 +408,37 @@ onUnmounted(() => {
 
     <!-- Nút Upload nổi (FAB) kiểu Google Drive -->
     <!-- Nút Upload nổi (FAB) — absolute trong vùng danh sách để không đè footer -->
-    <button
-      v-if="showFab"
-      class="fab-upload fixed right-8 z-50 flex items-center gap-2 rounded-full bg-primary-600 px-5 py-3.5 text-sm font-semibold text-white shadow-[0_6px_20px_rgba(26,115,232,0.4)] transition hover:bg-primary-700 hover:shadow-[0_8px_26px_rgba(26,115,232,0.5)] active:scale-95"
-      @click="openFilePicker"
-    >
-      <Upload :size="18" />
-      {{ t('upload.action') }}
-    </button>
+    <div v-if="showFab" class="fab-upload fixed right-8 z-50 flex items-center gap-2">
+      <!-- Upload thư mục: giữ nguyên cấu trúc cây con (webkitdirectory) -->
+      <button
+        class="flex h-12 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-semibold text-primary-600 shadow-[0_6px_20px_rgba(26,115,232,0.25)] ring-1 ring-primary-100 transition hover:bg-primary-50 active:scale-95 sm:h-auto sm:px-4 sm:py-3.5 dark:bg-slate-800 dark:text-primary-300 dark:ring-white/10 dark:hover:bg-slate-700"
+        :aria-label="t('upload.folder_action')"
+        :title="t('upload.folder_action')"
+        @click="openFolderPicker"
+      >
+        <FolderUp :size="18" />
+        <span class="hidden sm:inline">{{ t('upload.folder_action') }}</span>
+      </button>
+      <button
+        class="flex h-12 items-center gap-2 rounded-full bg-primary-600 px-4 text-sm font-semibold text-white shadow-[0_6px_20px_rgba(26,115,232,0.4)] transition hover:bg-primary-700 hover:shadow-[0_8px_26px_rgba(26,115,232,0.5)] active:scale-95 sm:h-auto sm:px-5 sm:py-3.5"
+        :aria-label="t('upload.action')"
+        @click="openFilePicker"
+      >
+        <Upload :size="18" />
+        {{ t('upload.action') }}
+      </button>
+    </div>
 
     <input ref="fileInputRef" type="file" multiple class="hidden" @change="handleFileInputChange" />
+    <input
+      ref="folderInputRef"
+      type="file"
+      multiple
+      webkitdirectory
+      directory
+      class="hidden"
+      @change="handleFolderInputChange"
+    />
 
     <!-- Workspace -->
     <div class="flex min-h-0 flex-1">

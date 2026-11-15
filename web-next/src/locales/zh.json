@@ -608,7 +608,8 @@
     "phase_done": "Done",
     "phase_error": "Error",
     "phase_cancelled": "Cancelled",
-    "retry": "Retry"
+    "retry": "Retry",
+    "folder_action": "上传文件夹"
   },
   "upload_api": "上传 API",
   "upload_api_cancel_endpoint": "取消任务",

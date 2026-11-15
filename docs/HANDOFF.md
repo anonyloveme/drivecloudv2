@@ -1309,6 +1309,67 @@ có đường dẫn, **không tràn ngang**.
 ### Hồi quy
 `sweep.mjs` **105/105** · `drive_sel.mjs` 14/14 · `go vet` sạch · `go test ./...` xanh.
 
+## 5v. ĐÃ XONG — Upload CẢ THƯ MỤC (giữ cấu trúc cây)
+
+Trước đây chỉ chọn được file lẻ. Kéo một thư mục vào thì trình duyệt đưa
+`dataTransfer.files` **phẳng**, mất hết đường dẫn → mọi file đổ vào thư mục hiện tại.
+
+### Cách hoạt động — 3 đường vào, đều giữ cấu trúc
+
+| Đường vào | Lấy cấu trúc từ đâu |
+|---|---|
+| `<input type="file" webkitdirectory>` | `file.webkitRelativePath` → `"Photos/2024/a.jpg"` |
+| Kéo-thả | `DataTransferItem.webkitGetAsEntry()` → đi đệ quy `FileSystemDirectoryEntry` |
+| Kéo-thả không hỗ trợ entry (Firefox cũ) | quay về `dataTransfer.files` phẳng, `relDir = ""` |
+
+`utils/relativePath.ts` (**mới**):
+- `fromFileList()` — cho input thư mục
+- `fromDataTransfer()` — đi đệ quy entry; `readEntries()` trả theo lô ~100 nên phải đọc lặp tới khi rỗng
+- `dirsToCreate()` — trả danh sách thư mục **sắp theo độ sâu tăng dần** (cha trước con)
+
+`useUploadQueue.enqueueFiles()` giờ nhận `File[] | RelativeFile[]`, thêm `opts.createDirs`.
+Mỗi `UploadTask` có thêm `relDir`; `task.path` = `path + "/" + relDir`, nên mỗi tệp tự
+đi vào đúng thư mục con của nó.
+
+### BUG THẬT phát hiện khi test lần 2 trên mobile
+
+Lần upload thứ 2 cùng một cây sinh ra **`thumbs (1)/`, `2024 (1)/`, `2024 (2)/`** —
+tức thư mục trùng thay vì dùng lại thư mục có sẵn. Nguyên nhân: `handlePostFolders`
+gọi `database.GetUniqueFilename()` **luôn đổi tên khi trùng**, không có nhánh
+"đã tồn tại thì thôi".
+
+Sửa ở frontend (không đổi backend v1): trước khi tạo, đọc `fetchFiles()` của thư mục
+cha và **bỏ qua tên đã có**. Sau khi sửa, kéo lại cùng cây chỉ còn tệp trùng tên bị
+đổi thành `a (1).txt` — đúng như Google Drive, không sinh thư mục rác.
+
+### UI
+- Thêm nút **Upload folder** cạnh FAB Upload (`FolderUp` icon). Mobile: `h-12`
+  (48 px ≥ chuẩn 44 px), chỉ icon + `aria-label` + `title`; desktop hiện chữ.
+- `input[webkitdirectory][directory]` ẩn.
+- Hàng đợi hiện **thư mục đích** dưới tên tệp khi `relDir` khác rỗng.
+- 8 locale: `upload.folder_action`.
+
+### Đã kiểm chứng
+
+Cây test: `Photos/{root.txt, 2024/{a.txt, Summer/{b.txt}}, thumbs/{t.txt}}`
+
+| Test | Kết quả |
+|---|---|
+| `upfolder.mjs` (PC) | **7/7** — `/UpTest/Photos` có `root.txt`+`2024/`+`thumbs/`; `2024` có `a.txt`+`Summer/`; `Summer` có `b.txt` |
+| `upfolder_twice.mjs` | **4/4** — lần 2 **không** sinh thư mục `(1)`; chỉ tệp trùng tên đổi thành `(1)` |
+| `upfolder_mobile.mjs` | **30/30** — iPhone 13 / Pixel 5 / iPhone SE: nút 42×48, có `aria-label`, cây đúng 3 cấp, không tràn ngang, không lỗi JS |
+| `sweep.mjs` (mọi thiết bị) | **105/105, 0 lỗi** |
+| `search_ui` / `search_mobile` | 8/8 · 9/9 |
+| `drive_sel` | 14/14 |
+| `go vet` + `go test ./...` | xanh |
+
+### Bẫy đã vấp (ghi lại để khỏi lặp)
+- Test gán `window.__currentPath` rồi `page.goto()` → **goto nạp lại trang, xoá biến**,
+  upload rơi vào `/` thay vì thư mục đích. Lần đầu mình tưởng là bug tính năng; thực ra
+  phải **điều hướng thật** vào thư mục (click tên) rồi mới upload.
+- Assertion `!arr.some(n => n.includes('(1)'))` bắt nhầm cả **tệp** `a (1).txt`, không chỉ
+  thư mục. Phải lọc `endsWith('/')` trước khi kiểm.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

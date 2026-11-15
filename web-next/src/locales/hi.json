@@ -608,7 +608,8 @@
     "phase_done": "Done",
     "phase_error": "Error",
     "phase_cancelled": "Cancelled",
-    "retry": "Retry"
+    "retry": "Retry",
+    "folder_action": "फ़ोल्डर अपलोड करें"
   },
   "upload_api": "अपलोड API",
   "upload_api_cancel_endpoint": "कार्य रद्द करें",

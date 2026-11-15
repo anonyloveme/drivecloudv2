@@ -7,8 +7,11 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Upload } from '@lucide/vue'
 
+import { fromDataTransfer, type RelativeFile } from '../utils/relativePath'
+
 const emit = defineEmits<{
-  drop: [files: File[]]
+  /** `structured` = true khi danh sách giữ cấu trúc thư mục (kéo cả cây). */
+  drop: [files: File[] | RelativeFile[], structured: boolean]
 }>()
 
 const { t } = useI18n()
@@ -40,15 +43,25 @@ function onDragOver(e: DragEvent) {
   }
 }
 
-function onDrop(e: DragEvent) {
+async function onDrop(e: DragEvent) {
   e.preventDefault()
   dragCounter = 0
   visible.value = false
 
-  if (!e.dataTransfer?.files.length) return
+  const dt = e.dataTransfer
+  if (!dt) return
 
-  const files = Array.from(e.dataTransfer.files)
-  emit('drop', files)
+  // Kéo cả thư mục: phải đi qua webkitGetAsEntry để lấy lại cây con, vì
+  // dt.files chỉ là danh sách phẳng và mất hết đường dẫn.
+  const entries = await fromDataTransfer(dt)
+  if (entries && entries.length > 0) {
+    const structured = entries.some((x) => x.relDir !== '')
+    emit('drop', entries, structured)
+    return
+  }
+
+  if (!dt.files.length) return
+  emit('drop', Array.from(dt.files), false)
 }
 
 onMounted(() => {

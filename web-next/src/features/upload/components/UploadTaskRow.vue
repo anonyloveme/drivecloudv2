@@ -88,6 +88,14 @@ function activeProgress(task: UploadTask): number {
       <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200">
         {{ task.filename }}
       </p>
+      <!-- Khi kéo cả thư mục: cho biết tệp đang đi vào thư mục nào -->
+      <p
+        v-if="task.relDir"
+        class="truncate text-[11px] font-medium text-primary-500 dark:text-primary-400"
+        :title="task.relDir"
+      >
+        {{ task.relDir }}
+      </p>
 
       <!-- Phase label + progress bar -->
       <div class="mt-1">

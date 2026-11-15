@@ -608,7 +608,8 @@
     "phase_done": "Done",
     "phase_error": "Error",
     "phase_cancelled": "Cancelled",
-    "retry": "Retry"
+    "retry": "Retry",
+    "folder_action": "تحميل مجلد"
   },
   "upload_api": "واجهة برمجة تطبيقات الرفع",
   "upload_api_cancel_endpoint": "إلغاء المهمة",

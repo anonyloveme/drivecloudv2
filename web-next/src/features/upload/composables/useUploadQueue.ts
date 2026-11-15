@@ -8,6 +8,8 @@
 import { reactive, computed, readonly } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import { uploadChunk, checkExists, cancelUpload, fetchTasks } from '../api/uploadApi'
+import { createFolder, fetchFiles } from '@/features/files/api/filesApi'
+import { dirsToCreate, type RelativeFile } from '../utils/relativePath'
 import { UPLOAD_CHUNK_SIZE, UPLOAD_MAX_RETRIES } from '@/shared/config'
 import type { TaskUpdate } from '@/shared/types'
 import { queryClient } from '@/shared/lib/queryClient'
@@ -47,6 +49,11 @@ export interface UploadTask {
   fileId: number | null
   /** Timestamp hoàn thành */
   doneAt: number | null
+  /**
+   * Đường dẫn tương đối bên trong `path` khi kéo cả thư mục.
+   * "" = nằm ngay trong `path`. Ví dụ "Photos/2024".
+   */
+  relDir: string
 }
 
 // ──────────────────────────────────────────────
@@ -90,12 +97,71 @@ function computeTotalChunks(size: number): number {
 // Public API
 // ──────────────────────────────────────────────
 
-/** Thêm files vào queue và bắt đầu upload */
-async function enqueueFiles(files: File[], path: string): Promise<void> {
-  if (files.length === 0) return
+/**
+ * Thêm files vào queue và bắt đầu upload.
+ *
+ * `entries` giữ được cấu trúc thư mục khi người dùng kéo cả cây thư mục: mỗi tệp
+ * có `relDir` riêng, và mọi thư mục cha được tạo TRƯỚC khi upload.
+ * Nếu chỉ truyền danh sách File phẳng, mọi tệp vào thẳng `path`.
+ */
+async function enqueueFiles(
+  files: File[] | RelativeFile[],
+  path: string,
+  opts: { createDirs?: boolean } = {},
+): Promise<void> {
+  // Nhận cả 2 dạng để chỗ gọi cũ (truyền File[]) không phải sửa.
+  const entries: RelativeFile[] = (files as unknown[]).map((f) => {
+    if (f && typeof f === 'object' && 'file' in (f as object) && 'relDir' in (f as object)) {
+      return f as RelativeFile
+    }
+    return { file: f as File, relDir: '' }
+  }).filter((e) => !!e.file)
+
+  if (entries.length === 0) return
+
+  // Tạo cây thư mục trước (cha trước con) — nếu không, upload vào thư mục con
+  // sẽ báo folder not found.
+  //
+  // Phải KIỂM TRA TỒN TẠI trước khi tạo: POST /api/folders luôn đổi tên khi trùng
+  // (GetUniqueFilename), nên kéo lại cùng một cây sẽ sinh ra "thumbs (1)",
+  // "thumbs (2)"... mỗi lần. Đọc danh sách thư mục hiện có rồi chỉ tạo cái còn thiếu.
+  if (opts.createDirs) {
+    const existing = new Set<string>()
+    try {
+      const resp = await fetchFiles(path)
+      for (const f of resp.files) {
+        if (f.is_folder) existing.add(f.filename)
+      }
+    } catch {
+      // Không đọc được danh sách thì cứ tạo — thà có thư mục trùng còn hơn mất cây.
+    }
+    const dirs = dirsToCreate(entries)
+    for (const rel of dirs) {
+      const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+      const ownName = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel
+      // Chỉ cấp đầu tiên tra được danh sách đã nạp; cấp sâu hơn tra riêng.
+      if (!parent) {
+        if (existing.has(ownName)) continue
+      } else {
+        try {
+          const parentResp = await fetchFiles(`${path}/${parent}`.replace(/\/+/g, '/'))
+          if (parentResp.files.some((f) => f.is_folder && f.filename === ownName)) continue
+        } catch {
+          // bỏ qua, sẽ thử tạo
+        }
+      }
+      try {
+        await createFolder(ownName, parent ? `${path}/${parent}`.replace(/\/+/g, '/') : path)
+      } catch {
+        // Thư mục đã tồn tại là bình thường khi kéo lại cùng một cây.
+      }
+    }
+  }
+
+  const filesOnly = entries.map((e) => e.file)
 
   // Bước 1: Check trùng
-  const filenames = files.map((f) => f.name)
+  const filenames = filesOnly.map((f) => f.name)
   let existingSet = new Set<string>()
   try {
     const resp = await checkExists(path, filenames)
@@ -105,13 +171,17 @@ async function enqueueFiles(files: File[], path: string): Promise<void> {
   }
 
   // Bước 2: Tạo tasks
-  const newTasks: UploadTask[] = files.map((file) => {
+  const newTasks: UploadTask[] = entries.map((entry) => {
+    const file = entry.file
+    const relDir = entry.relDir
     const totalChunks = computeTotalChunks(file.size)
+    // Tệp trong thư mục con phải upload vào đúng thư mục đó, không phải gốc.
+    const targetPath = relDir ? `${path}/${relDir}`.replace(/\/+/g, '/') : path
     return {
       taskId: uuidv4(),
       file,
       filename: file.name,
-      path,
+      path: targetPath,
       overwrite: false,
       phase: existingSet.has(file.name) ? 'checking' : 'queued',
       phaseAProgress: 0,
@@ -124,6 +194,7 @@ async function enqueueFiles(files: File[], path: string): Promise<void> {
       errorMessage: '',
       fileId: null,
       doneAt: null,
+      relDir,
     }
   })
 
@@ -366,6 +437,7 @@ async function rehydrate(): Promise<void> {
         errorMessage: '',
         fileId: null,
         doneAt: null,
+        relDir: '', // task khôi phục từ server không biết cấu trúc thư mục gốc
       })
     }
   } catch {
