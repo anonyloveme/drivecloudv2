@@ -97,6 +97,9 @@ grep -E "FFmpeg|YouTube-DLP|Torrent" .run/server-2.log   # phải thấy 3 dòng
   3. yt-dlp tắt vẫn nhận task rồi chết ngầm → nay trả 503.
   4. `parseGDriveFolderID` nhận chuỗi rác làm ID → nay trả 400.
   5. `phase`/`GetActiveTasks` giữ task đã xong → spinner quay mãi.
+  6. Mobile bulk buttons 26 px → 44 px, thiếu `aria-label`.
+  7. Actions menu 36 px trên mobile → 44 px.
+  8. `ShareDialog` tự tạo link khi mở dialog → không bao giờ chọn được hạn/mật khẩu.
   6. `handleGetProxyImage` SSRF mở → nay chặn IP nội bộ.
   7. `IsUnsafeIP` thiếu CGNAT `100.64.0.0/10`.
   8. Sidebar hiện mục ADMIN cho tài khoản con.

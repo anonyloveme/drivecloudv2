@@ -24,7 +24,8 @@ export function useSharesQuery() {
 export function useCreateShare() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, password }: { id: number; password?: string }) => createShare(id, password),
+    mutationFn: ({ id, password, expiresIn }: { id: number; password?: string; expiresIn?: number }) =>
+      createShare(id, password, expiresIn),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: SHARES_QUERY_KEY })
       qc.invalidateQueries({ queryKey: ['files'] })

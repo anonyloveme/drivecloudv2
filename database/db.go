@@ -37,6 +37,8 @@ type File struct {
 	SharePassword  *string    `db:"share_password" json:"-"`
 	ShareViews     int        `db:"share_views" json:"share_views"`
 	ShareDownloads int        `db:"share_downloads" json:"share_downloads"`
+	// Hạn dùng của link chia sẻ; nil = không hết hạn.
+	ShareExpiresAt *time.Time `db:"share_expires_at" json:"share_expires_at,omitempty"`
 	Status         *string    `db:"status" json:"status,omitempty"`
 
 	// Virtual fields
@@ -244,7 +246,8 @@ const sqliteSchema = `
 		deleted_at DATETIME,
 		share_password TEXT,
 		share_views INTEGER DEFAULT 0,
-		share_downloads INTEGER DEFAULT 0
+		share_downloads INTEGER DEFAULT 0,
+		share_expires_at DATETIME
 	);
 
 	CREATE TABLE IF NOT EXISTS settings (
@@ -622,6 +625,8 @@ func migrateSQLite() error {
 	DB.Exec("ALTER TABLE files ADD COLUMN share_password TEXT")
 	DB.Exec("ALTER TABLE files ADD COLUMN share_views INTEGER DEFAULT 0")
 	DB.Exec("ALTER TABLE files ADD COLUMN share_downloads INTEGER DEFAULT 0")
+	// Hạn dùng của link chia sẻ. NULL = không hết hạn (giữ tương thích DB cũ).
+	DB.Exec("ALTER TABLE files ADD COLUMN share_expires_at DATETIME")
 	// Sessions get an explicit expiry column so we can stop trusting tokens
 	// older than 30 days, even if the cookie was somehow retained.
 	DB.Exec("ALTER TABLE sessions ADD COLUMN expires_at DATETIME")

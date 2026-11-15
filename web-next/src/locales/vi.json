@@ -988,5 +988,13 @@
   "search": {
     "results_suffix": "kết quả",
     "searching": "Đang tìm…"
-  }
+  },
+  "share_expiry_label": "Hạn dùng link",
+  "share_expiry_never": "Không hết hạn",
+  "share_expiry_1h": "1 giờ",
+  "share_expiry_24h": "24 giờ",
+  "share_expiry_7d": "7 ngày",
+  "share_expiry_30d": "30 ngày",
+  "share_expiry_hint": "Link sẽ ngừng hoạt động sau thời gian trên.",
+  "share_expired": "Link chia sẻ này đã hết hạn."
 }

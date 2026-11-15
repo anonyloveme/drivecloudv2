@@ -1432,7 +1432,94 @@ nhiều mục nằm sát nhau nên rất dễ bấm nhầm. Sửa: `min-h-11` tr
 - Preview video: thẻ `<video>` xuất hiện **sau** khi component async + metadata tải xong.
   Phải chờ theo điều kiện (lặp kiểm tra) chứ không phải `waitForTimeout` một mốc.
 
+## 5x. ĐÃ XONG — Hạn dùng của link chia sẻ (share expiry)
+
+**Vấn đề:** link chia sẻ tạo ra là **sống mãi mãi**. Không có cách nào để link tự chết
+sau 1 giờ / 1 ngày / 1 tuần. Mọi link đã từng chia sẻ (kể cả gửi nhầm người) đều còn
+nguyên hiệu lực.
+
+### Backend
+- Cột mới `files.share_expires_at DATETIME`.
+  - Thêm vào `CREATE TABLE files` (`database/db.go`) cho DB mới.
+  - Migration cho DB cũ: `DB.Exec("ALTER TABLE files ADD COLUMN share_expires_at DATETIME")`
+    — **không kiểm tra lỗi**, đúng pattern v2: DB đã có cột thì SQLite trả "duplicate
+    column", lỗi bị bỏ qua, không sao.
+- Struct `database.File.ShareExpiresAt *time.Time`.
+- `shareExpired(item) bool` — **NULL/zero = KHÔNG hết hạn**. Đây là điểm sống còn:
+  mọi link tạo trước bản này đều có `NULL`, nếu coi NULL là hết hạn thì nâng cấp lên
+  là chết toàn bộ link đang chạy.
+- `rejectIfShareExpired(c, item)` → `410 Gone` + `{"error":"share_expired"}`.
+- Áp ở **tất cả** đường vào của share, không chỉ trang xem:
+  | Handler | Hành vi khi hết hạn |
+  |---|---|
+  | `handleVerifySharePassword` | 410 JSON |
+  | `handleGetSharedFile` (trang `/s/:token`) | 410 + HTML "This share link has expired." |
+  | `handleGetSharedFolderFiles` | 410 JSON |
+  | `handleGetSharedFileMeta` | 410 JSON |
+  | `handleDownloadSharedFolderZip` | 410 JSON |
+  | `handleGetSharedThumb` | 410 |
+  | stream / download / `resolveSharedFileInFolder` / direct link / CBZ | 410 |
+
+  Bỏ sót một đường là link hết hạn vẫn tải được file — nên đã phủ hết.
+
+### Tạo / thu hồi
+- `POST /api/files/:id/share` nhận thêm:
+  - `expires_in` = **số GIỜ** (`1`, `24`, `168`, `720`). Hợp lệ `1..43800` (5 năm).
+  - hoặc `expires_at` = RFC3339, phải ở **tương lai**.
+  - Rỗng / `"0"` = không hết hạn.
+  - Giá trị rác / âm / quá lớn / quá khứ → **400** (`invalid_expires_in`,
+    `expires_in_out_of_range`, `invalid_expires_at`, `expires_at_in_past`).
+- Response có thêm `expires_at` (RFC3339) khi có hạn.
+- `DELETE /api/files/:id/share` reset luôn `share_expires_at = NULL`.
+
+### Frontend
+- `ShareDialog.vue`: hàng 5 nút chọn hạn — **Never / 1 hour / 24 hours / 7 days / 30 days**
+  (dịch đủ 8 locale: `share_expiry_never|1h|24h|7d|30d`, `share_expiry_label`,
+  `share_expiry_hint`, `share_expired`).
+- Mặc định **Never** — giữ đúng hành vi cũ, không làm link cũ tự chết bất ngờ.
+- Nút chọn cao **44 px trên mobile**, 28 px trên desktop.
+- `createShare(id, password?, expiresIn?)` → `useCreateShare({ id, password, expiresIn })`.
+- `SharePageView.vue`: lỗi **410** hiện `t('share_expired')` ("Link chia sẻ này đã hết hạn"),
+  **khác** với 404 "không tìm thấy". Trước đây mọi lỗi đều báo "không tìm thấy".
+
+### Bug #22 — dialog tự tạo link nên KHÔNG BAO GIỜ chọn được hạn
+`ShareDialog` cũ gọi `createShareLink()` ngay trong `watch(() => props.open)` khi file
+chưa có `share_token`. Nghĩa là vừa mở dialog là link được tạo với hạn mặc định, phần
+chọn hạn (và cả ô mật khẩu) bị ẩn vĩnh viễn → **tính năng mới vô dụng**.
+
+Phát hiện vì 3/3 thiết bị đều fail "dialog ở trạng thái TẠO MỚI". Sửa:
+- Bỏ lệnh tạo tự động; dialog chỉ hiện phần chọn hạn + mật khẩu.
+- Nút **"Create & Copy Link"** giờ **luôn hiển thị** (trước chỉ hiện khi bật mật khẩu).
+- Người dùng chủ động bấm tạo **sau khi** đã chọn hạn.
+
+Đánh đổi: thêm 1 cú bấm so với trước, nhưng đó là cái bấm bắt buộc để tính năng dùng được.
+
+### Kiểm chứng
+| Test | Kết quả |
+|---|---|
+| `go test ./api/ -run TestShareExpired` | 6/6 (NULL, zero, quá khứ, tương lai, biên) |
+| `share_expiry.mjs` (API) | **11/11** |
+| `share_expired_real.mjs` (đặt hạn về 2020 trong DB) | **5/5** — 410 ở meta + download, trang báo hết hạn |
+| `share_ui.mjs` (PC + iPhone 13 + Pixel 5) | **24/24** — có đủ 5 lựa chọn, mặc định Never, **44 px** mobile |
+| `share_e2e.mjs` (PC + iPhone 13) | **6/6** — chọn 24h → tạo → DB lưu **đúng 24.00 giờ** |
+| `sweep.mjs` | **105/105** |
+| `search_ui` · `search_mobile` · `quicklook` · `quicklook_mobile` · `upfolder` · `drive_sel` | 8 · 9 · 8 · 21 · 7 · 14 — tất cả 0 fail |
+| `go vet` + `go test ./...` | xanh |
+
+### Bẫy đã vấp (ghi lại)
+- Dialog hiện link **đã tạo** (có 2 nút Copy) thay vì phần chọn hạn → nguyên nhân là
+  file trong DB **đã có `share_token`** từ lần test trước. Phải `UPDATE files SET
+  share_token=NULL...` rồi reload trang, vì `props.file.share_token` đến từ `GET /api/files`.
+- `/s/:token/meta` **không** trả `share_expires_at` (không cần), nên test đọc hạn phải
+  query SQLite trực tiếp qua `.run/ui/check_exp.py`.
+- Tên nút là **`Create & Copy Link`** (locale `share_create_btn`), không phải "Create link".
+- Mục Actions menu là **`Create Share Link`**, không phải "Chia sẻ"/"Share".
+
 ## 6. Việc tiếp theo (ưu tiên)
+
+0. ~~4 tính năng mới~~ ✅ — tìm kiếm toàn cục (§5u), upload cả thư mục (§5v),
+   Quick Look (§5w), **hạn dùng link chia sẻ (§5x)**. Còn: **push 4 commit lên
+   `drivecloudv2` master** (`5b905c7`, `3a5c9d8`, `ccf5782`, + commit share expiry).
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)
 2. ~~Test 13 luồng~~ ✅ (mục 5b — 203/203)

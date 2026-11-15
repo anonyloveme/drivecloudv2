@@ -525,5 +525,13 @@
   "search": {
     "results_suffix": "results",
     "searching": "Searching…"
-  }
+  },
+  "share_expiry_label": "Link expiry",
+  "share_expiry_never": "Never",
+  "share_expiry_1h": "1 hour",
+  "share_expiry_24h": "24 hours",
+  "share_expiry_7d": "7 days",
+  "share_expiry_30d": "30 days",
+  "share_expiry_hint": "This link stops working after the time above.",
+  "share_expired": "This share link has expired."
 }

@@ -138,6 +138,10 @@ async function loadShare() {
       const err = e as { status?: number }
       if (err.status === 401 || err.status === 403) {
         state.value = 'password'
+      } else if (err.status === 410) {
+        // 410 Gone: link CÓ tồn tại nhưng đã quá hạn — phải nói rõ, khác "không tìm thấy".
+        state.value = 'error'
+        errorMsg.value = t('share_expired')
       } else {
         state.value = 'error'
         errorMsg.value = t('share.not_found')

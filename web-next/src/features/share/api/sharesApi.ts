@@ -13,10 +13,13 @@ export function fetchShares(): Promise<SharesResponse> {
 export function createShare(
   id: number,
   password?: string,
-): Promise<{ share_token: string; direct_token?: string }> {
+  /** Số GIỜ link còn hiệu lực. 0 / undefined = không hết hạn. */
+  expiresIn?: number,
+): Promise<{ share_token: string; direct_token?: string; expires_at?: string }> {
   const data: Record<string, string> = {}
   if (password) data.password = password
-  return api.postForm<{ share_token: string; direct_token?: string }>(
+  if (expiresIn && expiresIn > 0) data.expires_in = String(expiresIn)
+  return api.postForm<{ share_token: string; direct_token?: string; expires_at?: string }>(
     `/api/files/${id}/share`,
     data,
   )

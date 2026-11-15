@@ -973,5 +973,13 @@
   "search": {
     "results_suffix": "លទ្ធផល",
     "searching": "កំពុងស្វែងរក…"
-  }
+  },
+  "share_expiry_label": "រយៈពេលតំណ",
+  "share_expiry_never": "មិនផុតកំណត់",
+  "share_expiry_1h": "1 ម៉ោង",
+  "share_expiry_24h": "24 ម៉ោង",
+  "share_expiry_7d": "7 ថ្ងៃ",
+  "share_expiry_30d": "30 ថ្ងៃ",
+  "share_expiry_hint": "តំណនឹងឈប់ដំណើរការបន្ទាប់ពីរយៈពេលខាងលើ។",
+  "share_expired": "តំណចែករំលែកនេះផុតកំណត់ហើយ។"
 }

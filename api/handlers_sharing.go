@@ -25,6 +25,27 @@ const shareSessionTTL = 24 * time.Hour
 // checkShareAuth returns true if either the share has no password or the
 // request carries a still-valid share_sessions row referenced by the cookie.
 // The bcrypt hash itself is never sent to the client.
+// shareExpired báo link chia sẻ đã hết hạn chưa.
+//
+// NULL/zero = KHÔNG hết hạn. Đây là mặc định để mọi link tạo trước khi có tính
+// năng này vẫn hoạt động y như cũ — nâng cấp không được làm chết link cũ.
+func shareExpired(item database.File) bool {
+	if item.ShareExpiresAt == nil || item.ShareExpiresAt.IsZero() {
+		return false
+	}
+	return time.Now().After(*item.ShareExpiresAt)
+}
+
+// rejectIfShareExpired trả 410 Gone (khác 404: link CÓ tồn tại nhưng đã hết hạn,
+// để người dùng hiểu vì sao không mở được) và trả về true khi đã chặn.
+func rejectIfShareExpired(c *gin.Context, item database.File) bool {
+	if !shareExpired(item) {
+		return false
+	}
+	c.JSON(http.StatusGone, gin.H{"error": "share_expired"})
+	return true
+}
+
 func (h *Handler) checkShareAuth(c *gin.Context, item database.File) bool {
 	if item.SharePassword == nil || *item.SharePassword == "" {
 		return true
@@ -53,8 +74,11 @@ func (h *Handler) handleVerifySharePassword(c *gin.Context) {
 	password := c.PostForm("password")
 
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT share_password FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if rejectIfShareExpired(c, item) {
 		return
 	}
 
@@ -91,9 +115,16 @@ func (h *Handler) handleVerifySharePassword(c *gin.Context) {
 func (h *Handler) handleGetSharedFile(c *gin.Context) {
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT id, filename, size, created_at, thumb_path, is_folder, path, share_password, share_views, share_downloads FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT id, filename, size, created_at, thumb_path, is_folder, path, share_password, share_views, share_downloads, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)", token); err != nil {
 		c.HTML(http.StatusNotFound, "error.html", gin.H{
 			"error_message": "File not found or link has been revoked.",
+			"version":       h.cfg.Version,
+		})
+		return
+	}
+	if shareExpired(item) {
+		c.HTML(http.StatusGone, "error.html", gin.H{
+			"error_message": "This share link has expired.",
 			"version":       h.cfg.Version,
 		})
 		return
@@ -148,8 +179,11 @@ func (h *Handler) handleGetSharedFile(c *gin.Context) {
 func (h *Handler) handleGetSharedFolderFiles(c *gin.Context) {
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT filename, path, is_folder, share_password FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT filename, path, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Folder not found"})
+		return
+	}
+	if rejectIfShareExpired(c, item) {
 		return
 	}
 
@@ -201,8 +235,11 @@ func (h *Handler) handleGetSharedFolderFiles(c *gin.Context) {
 func (h *Handler) handleGetSharedFileMeta(c *gin.Context) {
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT filename, size, mime_type, is_folder, thumb_path, share_password FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT filename, size, mime_type, is_folder, thumb_path, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)", token); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if rejectIfShareExpired(c, item) {
 		return
 	}
 
@@ -230,8 +267,11 @@ func (h *Handler) handleGetSharedFileMeta(c *gin.Context) {
 func (h *Handler) handleDownloadSharedFolderZip(c *gin.Context) {
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT id, filename, path, is_folder, share_password FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT id, filename, path, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Folder not found"})
+		return
+	}
+	if rejectIfShareExpired(c, item) {
 		return
 	}
 
@@ -356,6 +396,10 @@ func (h *Handler) handleStreamSharedFile(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	if shareExpired(item) {
+		c.AbortWithStatus(http.StatusGone)
+		return
+	}
 
 	if !h.checkShareAuth(c, item) {
 		c.AbortWithStatus(http.StatusForbidden)
@@ -383,6 +427,10 @@ func (h *Handler) handleDownloadSharedFile(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	if shareExpired(item) {
+		c.AbortWithStatus(http.StatusGone)
+		return
+	}
 
 	if !h.checkShareAuth(c, item) {
 		c.AbortWithStatus(http.StatusForbidden)
@@ -407,8 +455,11 @@ func (h *Handler) handleDownloadSharedFile(c *gin.Context) {
 func (h *Handler) handleGetSharedThumb(c *gin.Context) {
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT thumb_path, share_password FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || item.ThumbPath == nil {
+	if err := database.RODB.Get(&item, "SELECT thumb_path, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || item.ThumbPath == nil {
 		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if rejectIfShareExpired(c, item) {
 		return
 	}
 
@@ -425,6 +476,9 @@ func (h *Handler) resolveSharedFileInFolder(c *gin.Context, token string, id int
 	var shareItem database.File
 	if err := database.RODB.Get(&shareItem, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil {
 		return shareItem, fmt.Errorf("not_found")
+	}
+	if shareExpired(shareItem) {
+		return shareItem, fmt.Errorf("expired")
 	}
 
 	if !shareItem.IsFolder {
@@ -546,6 +600,10 @@ func (h *Handler) handleGetDirectDownload(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
 		return
 	}
+	if shareExpired(item) {
+		c.JSON(http.StatusGone, gin.H{"error": "share_expired"})
+		return
+	}
 
 	// Direct links cannot present a password prompt, so block access entirely
 	// if the share is password-protected.
@@ -591,10 +649,42 @@ func (h *Handler) handleShareFile(c *gin.Context) {
 		}
 	}
 
+	// Hạn dùng: nhận `expires_in` (số GIỜ, dễ dùng từ UI) hoặc `expires_at` (RFC3339).
+	// Rỗng / "0" = không hết hạn. Giá trị âm hoặc quá xa bị từ chối để tránh hạn rác.
+	var expiresAt *time.Time
+	if v := strings.TrimSpace(c.PostForm("expires_in")); v != "" && v != "0" {
+		hours, convErr := strconv.Atoi(v)
+		if convErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_expires_in"})
+			return
+		}
+		const maxHours = 24 * 365 * 5 // 5 năm
+		if hours < 1 || hours > maxHours {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "expires_in_out_of_range"})
+			return
+		}
+		t := time.Now().Add(time.Duration(hours) * time.Hour)
+		expiresAt = &t
+	} else if v := strings.TrimSpace(c.PostForm("expires_at")); v != "" {
+		parsed, parseErr := time.Parse(time.RFC3339, v)
+		if parseErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_expires_at"})
+			return
+		}
+		if !parsed.After(time.Now()) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "expires_at_in_past"})
+			return
+		}
+		expiresAt = &parsed
+	}
+
 	token := uuid.New().String()
-	database.DB.Exec("UPDATE files SET share_token = ?, share_password = ?, share_views = 0, share_downloads = 0 WHERE id = ?", token, hashedPass, id)
+	database.DB.Exec("UPDATE files SET share_token = ?, share_password = ?, share_views = 0, share_downloads = 0, share_expires_at = ? WHERE id = ?", token, hashedPass, expiresAt, id)
 
 	resp := gin.H{"share_token": token}
+	if expiresAt != nil {
+		resp["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
+	}
 	if !item.IsFolder {
 		resp["direct_token"] = utils.GenerateDirectToken(token)
 	}
@@ -616,7 +706,7 @@ func (h *Handler) handleRevokeShare(c *gin.Context) {
 	if item.ShareToken != nil {
 		database.DB.Exec("DELETE FROM share_sessions WHERE share_token = ?", *item.ShareToken)
 	}
-	database.DB.Exec("UPDATE files SET share_token = NULL, share_password = NULL, share_views = 0, share_downloads = 0 WHERE id = ?", id)
+	database.DB.Exec("UPDATE files SET share_token = NULL, share_password = NULL, share_views = 0, share_downloads = 0, share_expires_at = NULL WHERE id = ?", id)
 	c.JSON(http.StatusOK, gin.H{"status": "revoked"})
 }
 
