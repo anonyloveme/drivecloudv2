@@ -643,7 +643,7 @@ onUnmounted(() => {
         </div>
 
         <!-- Content -->
-        <div v-else class="min-h-0 flex-1 overflow-auto p-3 pb-24" @click="handleBlankClick">
+        <div v-else class="no-scrollbar min-h-0 flex-1 overflow-auto p-3 pb-24" @click="handleBlankClick">
           <FileTable
             v-if="viewMode === 'list'"
             :files="visibleFiles"

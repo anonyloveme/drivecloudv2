@@ -175,7 +175,7 @@ function formatDate(dateStr: string | null | undefined): string {
     <!-- Table -->
     <div
       v-else
-      class="m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
+      class="no-scrollbar m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
     >
       <!-- Header row -->
       <div

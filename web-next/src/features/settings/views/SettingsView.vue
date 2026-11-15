@@ -136,7 +136,7 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto">
+  <div class="no-scrollbar h-full overflow-y-auto">
     <div class="mx-auto flex max-w-6xl flex-col gap-5 p-4 md:p-6">
       <PageHero
         :title="t('settings_label')"
