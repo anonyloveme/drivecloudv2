@@ -731,7 +731,8 @@
     "new_folder": "新建文件夹",
     "open": "打开",
     "size": "大小",
-    "type": "类型"
+    "type": "类型",
+    "quick_look": "快速查看 (Space)"
   },
   "storage": {
     "categories": "分类",

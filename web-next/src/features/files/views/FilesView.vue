@@ -189,6 +189,66 @@ function handleBlankClick(e: MouseEvent) {
  * Phím tắt toàn cục trên trang file: Ctrl/Cmd+A chọn hết, Esc bỏ chọn.
  * Bỏ qua khi đang gõ trong ô nhập để không cướp phím của người dùng.
  */
+/**
+ * Quick Look — xem nhanh không cần mở file.
+ *
+ * Nguồn dữ liệu là danh sách ĐANG HIỂN THỊ (đã sort, đã lọc theo tìm kiếm), vì đó
+ * là thứ người dùng đang nhìn thấy. `selection.cursorId` là mục đang được chọn
+ * gần nhất, giữ lại sau khi bỏ chọn nên Space vẫn biết phải mở file nào.
+ */
+const quickLook = {
+  /** Mở preview cho mục đang trỏ tới (chọn 1 mục, hoặc mục cursor). */
+  current() {
+    const list = previewCandidates()
+    if (list.length === 0) return
+    const target =
+      list.find((f) => f.id === selection.cursorId.value) ??
+      (selection.selectedCount.value === 1 ? list.find((f) => selection.selectedIds.value.has(f.id)) : undefined) ??
+      list[0]
+    quickLook.show(target)
+  },
+  /** Đóng hoặc chuyển sang file kế/trước khi đang mở. */
+  step(dir: 1 | -1) {
+    const list = previewCandidates()
+    if (list.length === 0) return
+    const idx = list.findIndex((f) => f.id === previewFile.value?.id)
+    const next = list[(idx + dir + list.length) % list.length]
+    if (next) quickLook.show(next)
+  },
+  /** Di chuyển con trỏ giữa các mục mà không mở preview. */
+  move(dir: 1 | -1) {
+    const all = visibleFiles.value
+    if (all.length === 0) return
+    const idx = all.findIndex((f) => f.id === selection.cursorId.value)
+    const nextIdx = idx === -1 ? 0 : Math.min(all.length - 1, Math.max(0, idx + dir))
+    const next = all[nextIdx]
+    if (!next) return
+    selection.clearSelection()
+    selection.selectOnly(next.id)
+  },
+  show(file: FileItem | undefined) {
+    if (!file) return
+    if (file.is_folder) {
+      // Thư mục thì "xem nhanh" là đi vào, giống hành vi click tên.
+      const newPath =
+        currentPath.value === '/' ? `/${file.filename}` : `${currentPath.value}/${file.filename}`
+      navigateTo(newPath)
+      return
+    }
+    previewFile.value = file
+    showPreview.value = true
+  },
+  /** Enter khi đang xem nhanh = mở thư mục / tải file như bình thường. */
+  openCurrent() {
+    if (previewFile.value) handleDblClick(previewFile.value)
+  },
+}
+
+/** Chỉ những file MỞ ĐƯỢC bằng viewer, theo đúng thứ tự người dùng thấy. */
+function previewCandidates(): FileItem[] {
+  return visibleFiles.value.filter((f) => !f.is_folder && isPreviewable(f.mime_type, f.filename))
+}
+
 function onKeydown(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   const tag = target?.tagName
@@ -200,7 +260,36 @@ function onKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key === 'Escape') {
+    // Đang xem nhanh thì Esc đóng preview trước, không bỏ chọn.
+    if (showPreview.value) {
+      showPreview.value = false
+      return
+    }
     selection.clearSelection()
+    return
+  }
+  // Space = Quick Look (giống Finder / Google Drive).
+  // preventDefault để trang không cuộn xuống.
+  if (e.key === ' ' || e.code === 'Space') {
+    e.preventDefault()
+    quickLook.current()
+    return
+  }
+  // Mũi tên lên/xuống: di chuyển giữa các mục khi KHÔNG mở preview.
+  if (!showPreview.value && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault()
+    quickLook.move(e.key === 'ArrowDown' ? 1 : -1)
+    return
+  }
+  // Khi đang xem nhanh, mũi tên chuyển file kế/trước.
+  if (showPreview.value && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault()
+    quickLook.step(e.key === 'ArrowDown' ? 1 : -1)
+    return
+  }
+  if (showPreview.value && e.key === 'Enter') {
+    e.preventDefault()
+    quickLook.openCurrent()
   }
 }
 
@@ -525,6 +614,7 @@ onUnmounted(() => {
             :is-loading="isLoading"
             :show-path="search.isActive.value"
             @sorted="displayedFiles = $event"
+            @quicklook="quickLook.show($event)"
             @click="selection.handleClick"
             @toggle="selection.toggle"
             @open="handleDblClick"

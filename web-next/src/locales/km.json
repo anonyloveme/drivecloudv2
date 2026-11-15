@@ -731,7 +731,8 @@
     "new_folder": "ថតថ្មី",
     "open": "បើក",
     "size": "ទំហំ",
-    "type": "ប្រភេទ"
+    "type": "ប្រភេទ",
+    "quick_look": "មើលរហ័ស (Space)"
   },
   "storage": {
     "categories": "ប្រភេទ",

@@ -731,7 +731,8 @@
     "new_folder": "Новая папка",
     "open": "Открыть",
     "size": "Размер",
-    "type": "Тип"
+    "type": "Тип",
+    "quick_look": "Быстрый просмотр (Space)"
   },
   "storage": {
     "categories": "Категории",

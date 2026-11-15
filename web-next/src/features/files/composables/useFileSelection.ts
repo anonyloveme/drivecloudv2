@@ -15,6 +15,11 @@ import type { FileItem } from '@/shared/types'
 export function useFileSelection(getFiles: () => FileItem[]) {
   const selectedIds = ref<Set<number>>(new Set())
   const lastClickedId = ref<number | null>(null)
+  /**
+   * Mục đang "trỏ tới" cho Quick Look. Khác `lastClickedId` ở chỗ không bị xoá khi
+   * bỏ chọn — nhờ vậy Space vẫn biết phải xem file nào.
+   */
+  const cursorId = ref<number | null>(null)
 
   const selectedCount = computed(() => selectedIds.value.size)
   const hasSelection = computed(() => selectedIds.value.size > 0)
@@ -35,6 +40,7 @@ export function useFileSelection(getFiles: () => FileItem[]) {
   function handleClick(file: FileItem, event: MouseEvent): void {
     const files = getFiles()
 
+    cursorId.value = file.id
     if (event.shiftKey && lastClickedId.value !== null) {
       const lastIndex = files.findIndex((f) => f.id === lastClickedId.value)
       const currentIndex = files.findIndex((f) => f.id === file.id)
@@ -88,9 +94,22 @@ export function useFileSelection(getFiles: () => FileItem[]) {
   }
 
   /** Clear selection */
+  /**
+   * Bỏ chọn nhưng GIỮ `cursorId`.
+   *
+   * Vì sao: người dùng bấm Space để xem nhanh sau khi đã bỏ chọn, hoặc dùng mũi tên
+   * để đi qua danh sách — nếu xoá luôn con trỏ thì không biết mở file nào.
+   */
   function clearSelection() {
     selectedIds.value = new Set()
     lastClickedId.value = null
+  }
+
+  /** Chọn đúng một mục và đặt con trỏ vào đó (dùng cho phím mũi tên). */
+  function selectOnly(id: number): void {
+    selectedIds.value = new Set([id])
+    lastClickedId.value = id
+    cursorId.value = id
   }
 
   /** Lấy danh sách IDs đã chọn */
@@ -106,6 +125,9 @@ export function useFileSelection(getFiles: () => FileItem[]) {
 
   return {
     selectedIds,
+    /** Mục "đang trỏ tới" — giữ lại kể cả sau khi bỏ chọn (cho Quick Look). */
+    cursorId,
+    selectOnly,
     selectedCount,
     hasSelection,
     isSelected,

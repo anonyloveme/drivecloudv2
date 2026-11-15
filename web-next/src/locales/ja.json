@@ -731,7 +731,8 @@
     "new_folder": "新しいフォルダ",
     "open": "開く",
     "size": "サイズ",
-    "type": "種類"
+    "type": "種類",
+    "quick_look": "クイックルック (Space)"
   },
   "storage": {
     "categories": "カテゴリ",

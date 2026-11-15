@@ -731,7 +731,8 @@
     "new_folder": "नया फ़ोल्डर",
     "open": "खोलें",
     "size": "आकार",
-    "type": "प्रकार"
+    "type": "प्रकार",
+    "quick_look": "त्वरित देखें (Space)"
   },
   "storage": {
     "categories": "श्रेणियां",

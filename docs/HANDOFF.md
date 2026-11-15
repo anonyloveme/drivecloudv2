@@ -1370,6 +1370,68 @@ Cây test: `Photos/{root.txt, 2024/{a.txt, Summer/{b.txt}}, thumbs/{t.txt}}`
 - Assertion `!arr.some(n => n.includes('(1)'))` bắt nhầm cả **tệp** `a (1).txt`, không chỉ
   thư mục. Phải lọc `endsWith('/')` trước khi kiểm.
 
+## 5w. ĐÃ XONG — Quick Look (xem nhanh bằng Space)
+
+Bấm **Space** trên mục đang chọn để xem nhanh, không cần mở menu hay double-click.
+Hành vi theo đúng Finder / Google Drive.
+
+### Bàn phím (PC)
+
+| Phím | Việc |
+|---|---|
+| `Space` | Mở quick look cho mục đang trỏ tới |
+| `Esc` | Đóng quick look; nếu chưa mở thì bỏ chọn |
+| `↑` / `↓` | Di chuyển con trỏ giữa các mục (chưa mở) / chuyển file (đang mở) |
+| `Enter` | Mở thư mục hoặc tải file như double-click |
+
+Mọi phím **bị bỏ qua khi con trỏ đang ở trong `INPUT`/`TEXTAREA`/contenteditable** —
+nhờ vậy gõ dấu cách trong ô tìm kiếm vẫn bình thường (đã có test riêng).
+
+### Nguồn danh sách
+`previewCandidates()` lấy từ `visibleFiles` (đã sort, đã lọc theo tìm kiếm) và chỉ giữ
+file **mở được bằng viewer**. Nhờ vậy ↑/↓ và next/prev đi đúng thứ tự người dùng
+đang nhìn thấy, kể cả khi đang xem kết quả tìm kiếm toàn ổ.
+
+### `cursorId` — khác `lastClickedId`
+Thêm `cursorId` vào `useFileSelection`: **không bị xoá khi bỏ chọn**. Nếu dùng
+`lastClickedId` (bị `clearSelection()` xoá) thì sau khi bấm ra vùng trống, Space
+không còn biết phải mở file nào.
+
+Cũng thêm `selectOnly(id)` cho phím mũi tên.
+
+### Mobile
+Không có bàn phím, nên:
+
+- Mục **"Quick look (Space)"** trong Actions menu (icon `Eye`), chỉ hiện với file xem được
+- Nhãn có ghi "(Space)" để người dùng PC biết phím tắt, dù đang bấm bằng menu
+
+### BUG THẬT phát hiện trên mobile
+Mục trong Actions menu chỉ cao **36 px** — dưới chuẩn chạm 44 px, và đây là menu
+nhiều mục nằm sát nhau nên rất dễ bấm nhầm. Sửa: `min-h-11` trên mobile,
+`sm:min-h-0` giữ nguyên desktop. Đo lại: **44 px** trên cả 3 thiết bị.
+
+### Đã kiểm chứng
+
+| Test | Kết quả |
+|---|---|
+| `quicklook.mjs` (PC) | **8/8** — Space mở (video), Esc đóng, Space trong ô tìm kiếm **không** mở, gõ được `"a b"`, ↑↓ chọn được mục |
+| `quicklook_mobile.mjs` | **21/21** — iPhone 13 / Pixel 5 / iPhone SE: menu mở, mục 169×44, preview mở, đóng được, không tràn ngang |
+| `sweep.mjs` (mọi thiết bị) | **105/105, 0 lỗi** |
+| `search_ui`/`search_mobile` | 8/8 · 9/9 |
+| `upfolder` | 7/7 |
+| `drive_sel` | 14/14 |
+| `go vet` + `go test ./...` | xanh |
+
+### Bẫy đã vấp (ghi lại)
+- Selector `.fixed.inset-0.z-[.*]` **không hợp lệ** trong `querySelectorAll` (dấu `[`
+  của Tailwind không escape được) → throw. Đừng dùng class Tailwind làm selector.
+- Test bấm ↑↓ **ngay sau khi gõ ô tìm kiếm** → không có tác dụng, vì `onKeydown` cố ý
+  bỏ qua khi focus còn trong `input`. Phải `blur()` trước.
+- Mục được chọn trong bảng **không** đổi màu nền — marker là `input[type=checkbox]:checked`.
+  Kiểm bằng màu `bg-primary-600` sẽ luôn fail.
+- Preview video: thẻ `<video>` xuất hiện **sau** khi component async + metadata tải xong.
+  Phải chờ theo điều kiện (lặp kiểm tra) chứ không phải `waitForTimeout` một mốc.
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 1. ~~Office/PDF viewer~~ ✅ (mục 5)

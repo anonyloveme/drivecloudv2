@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { isPreviewable } from '@/features/media/utils/fileType'
 import {
   ArrowDown,
   ArrowUp,
   Check,
   Download,
   ExternalLink,
+  Eye,
   MoreVertical,
   Pencil,
   Share2,
@@ -37,6 +39,8 @@ const emit = defineEmits<{
   delete: [file: FileItem]
   download: [file: FileItem]
   share: [file: FileItem]
+  /** Xem nhanh (không cần mở viewer đầy đủ) — cũng dùng được trên mobile. */
+  quicklook: [file: FileItem]
   /** Danh sách ĐÃ SẮP XẾP theo đúng thứ tự hiển thị — dùng cho Shift+click range. */
   sorted: [files: FileItem[]]
 }>()
@@ -228,6 +232,9 @@ function onContextAction(action: string) {
     case 'share':
       emit('share', file)
       break
+    case 'quicklook':
+      emit('quicklook', file)
+      break
   }
 }
 </script>
@@ -402,40 +409,47 @@ function onContextAction(action: string) {
       >
         <button
           v-if="contextMenuFile?.is_folder"
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('open')"
         >
           <ExternalLink :size="14" /> {{ t('files.open') }}
         </button>
         <button
           v-if="!contextMenuFile?.is_folder"
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('download')"
         >
           <Download :size="14" /> {{ t('download') }}
         </button>
         <button
           v-else
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('download')"
         >
           <Download :size="14" /> {{ t('download_folder') }}
         </button>
         <button
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5"
+          v-if="contextMenuFile && !contextMenuFile.is_folder && isPreviewable(contextMenuFile.mime_type, contextMenuFile.filename)"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          @click="onContextAction('quicklook')"
+        >
+          <Eye :size="14" /> {{ t('files.quick_look') }}
+        </button>
+        <button
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('rename')"
         >
           <Pencil :size="14" /> {{ t('rename') }}
         </button>
         <button
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('share')"
         >
           <Share2 :size="14" /> {{ t('share_link') }}
         </button>
         <div class="my-1 h-px bg-slate-100 dark:bg-white/10" />
         <button
-          class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-500/10"
+          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-rose-600 hover:bg-rose-50 sm:min-h-0 dark:text-rose-300 dark:hover:bg-rose-500/10"
           @click="onContextAction('delete')"
         >
           <Trash2 :size="14" /> {{ t('delete') }}

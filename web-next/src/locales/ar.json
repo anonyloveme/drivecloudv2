@@ -731,7 +731,8 @@
     "new_folder": "مجلد جديد",
     "open": "فتح",
     "size": "الحجم",
-    "type": "النوع"
+    "type": "النوع",
+    "quick_look": "عرض سريع (Space)"
   },
   "storage": {
     "categories": "الفئات",

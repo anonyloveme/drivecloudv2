@@ -29,7 +29,8 @@
     "create_folder": "Tạo thư mục mới",
     "folder_name_placeholder": "Nhập tên thư mục...",
     "create": "Tạo",
-    "open": "Mở"
+    "open": "Mở",
+    "quick_look": "Xem nhanh (Space)"
   },
   "storage": {
     "title": "Bộ nhớ",
