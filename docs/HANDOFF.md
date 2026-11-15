@@ -1570,6 +1570,284 @@ còn `thumbs`/`a.txt` ở `y=400` (khác chỗ → phải cho qua). Ngưỡng 12
   đang được mở ở mỗi cú bấm; nếu chỉ nhìn URL cuối thì không phân biệt được "1 cú bấm
   mở 2 cấp" với "2 cú bấm chủ ý vào 2 folder".
 
+
+## 5z. ĐÃ XONG — Kiểm tra lại toàn bộ luồng trên bản build sạch (phiên xác nhận)
+
+**Mục đích**: xác nhận toàn bộ 13 luồng + responsive vẫn xanh trên bản build mới nhất
+(HEAD `5062125`), không chỉ tin vào số liệu phiên trước.
+
+### Lệnh đã chạy (tất cả trong folder dự án, không cài gì ra ngoài)
+
+```bash
+git status --short ; git rev-parse HEAD        # cây sạch, HEAD 5062125
+go vet ./... && go test ./...                  # sạch / pass toàn bộ
+cd web-next && npx vue-tsc --noEmit && npm run build
+cd .. && go build -o telecloud-fresh.exe .     # BẮT BUỘC sau khi build frontend
+# khởi động lại với FFMPEG_PATH trỏ .run/bin/ffmpeg.exe (cả 3 tính năng Enabled)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do node .run/ui/flow$i.mjs | tail -1; done
+node .run/ui/sweep.mjs
+```
+
+### Kết quả: 321 kiểm tra, 0 FAIL
+
+| Luồng | Kết quả |
+|---|---|
+| 1. Đăng nhập / CSRF / logout | **9/9** |
+| 2. Folder (tạo/đổi tên/xoá/trùng tên/path traversal) | **15/15** |
+| 3. Upload (1/nhiều/trùng tên/tải lại) | **12/12** |
+| 4. Thùng rác (xoá mềm/khôi phục/xoá vĩnh viễn) | **12/12** |
+| 5. Share link (công khai / mật khẩu / thu hồi) | **17/17** |
+| 6. Settings 9 tab | **30/30** |
+| 7. Users (tạo/xoá/quyền/reset) | **13/13** |
+| 8. Backup (chạy thật, xong `status=success`) | **9/9** |
+| 9. Remote upload + chặn SSRF | **16/16** |
+| 10. Torrent + yt-dlp (**BẬT**, tải video thật + magnet thật) | **34/34** |
+| 11. Media player + phụ đề + ảnh | **16/16** |
+| 12. Google Drive import | **24/24** |
+| 13. Tìm kiếm / list-grid / sắp xếp / kéo-thả | **14/14** |
+| Responsive sweep (7 thiết bị) | **105/105** |
+| **Tổng** | **321 kiểm tra, 0 fail** |
+
+- `go vet` sạch, `go test ./...` pass (api, tgclient, utils).
+- `vue-tsc --noEmit` 0 lỗi; `npm run build` OK (cảnh báo chunk >500 kB là bình thường).
+- Log server 2415 dòng: **không panic, không một response 5xx nào**.
+- `git status --porcelain` = 0 → test tự dọn dữ liệu, không để rác.
+
+### Ghi chú
+- Môi trường `FFMPEG_PATH` lần này trỏ `$(pwd)/.run/bin/ffmpeg.exe` (trước đây là
+  `$(which ffmpeg)` từ winget) — cả hai đều cho 3 dòng `Enabled`; dùng bản trong
+  `.run/bin` để không phụ thuộc PATH của máy.
+- `flow12` vẫn chỉ test được nhánh "chưa cấu hình" (không có OAuth + folder thật).
+  Đây là giới hạn đã biết, không phải lỗi mới.
+
+## 5aa. ĐÃ XONG — Test lại bug #23 với folder TRÙNG TÊN (PC + mobile)
+
+**Yêu cầu**: kiểm tra lại ca "click nhanh vào folder thì vào thẳng 2 folder", cụ thể
+là khi **folder con trùng tên với folder cha** (nặng hơn ca trùng toạ độ ở §5y).
+
+### Vì sao ca trùng tên là ca khó nhất
+Folder cùng tên ⇒ dòng 1 của mọi cấp **luôn nằm cùng toạ độ** và cùng nhãn chữ thăm dò.
+Không thể phân biệt "mở 1 cấp" với "mở 2 cấp" bằng tên hay toạ độ — **chỉ đếm được
+số cấp trong URL**. Đó chính là điều `samename.mjs` làm.
+
+Cây test: `/Same/Same/Same/leaf.txt` (3 cấp cùng tên `Same`).
+
+### Script mới `.run/ui/samename.mjs` — 6 kiểm tra × 3 thiết bị = **18/18 PASS**
+
+| # | Kiểm tra | PC | iPhone 13 | Pixel 5 |
+|---|---|---|---|---|
+| 1 | click nhanh **2 lần** → chỉ 1 cấp | ✅ | ✅ | ✅ |
+| 2 | click nhanh **3 lần** → vẫn 1 cấp | ✅ | ✅ | ✅ |
+| 3 | đợi **>1 s** rồi click lại → mở được cấp 2 (**guard không chặn nhầm**) | ✅ | ✅ | ✅ |
+| 4 | **double-click thật** (`clickCount:2`) → chỉ 1 cấp | ✅ | ✅ | ✅ |
+| 5 | 2 cú bấm cách **60 ms** → 1 cấp | ✅ | ✅ | ✅ |
+| 6 | mở được cấp cuối, thấy `leaf.txt` | ✅ | ✅ | ✅ |
+
+Kết quả URL đo được ở mọi thiết bị: `/Same/Same` — **đúng 1 cấp**, không nhảy 2.
+
+`clickguard.mjs` (ca trùng toạ độ cũ) chạy lại: **9/9 PASS**.
+
+### Lỗi gặp phải — KHÔNG phải bug app (ghi lại để khỏi mất thời gian)
+3 kiểm tra đầu tiên FAIL với API trả `n=0` dù DB có `leaf.txt`. Nguyên nhân:
+tôi tự `INSERT` row test với **`message_id = NULL`**, mà `handleGetFiles` lọc:
+
+```sql
+AND (is_folder = 1 OR message_id IS NOT NULL)
+```
+
+File chưa upload lên Telegram thì không có `message_id` ⇒ **bị loại là ĐÚNG**.
+Sửa bằng cách gán `message_id` giả cho dữ liệu test, **không sửa backend**.
+
+> **Bẫy**: mọi row test chèn thẳng vào SQLite muốn nhìn thấy trên UI **bắt buộc** có
+> `message_id` (nếu là file) — nếu không sẽ tưởng nhầm là bug phân trang hoặc bug đường dẫn.
+
+### Dọn dẹp
+Đã xoá 3 row `/Same/*` sau khi test. DB về **185 active** (baseline cũ 184 + 1 file
+của user), `0 trash`.
+
+## 5ab. ĐÃ XONG — Mở LAN để dùng mobile truy cập
+
+### Hiện trạng trước khi mở
+- `main.go` đã listen **`0.0.0.0:8091`** (`LISTEN_ADDR` mặc định rỗng → `0.0.0.0`).
+  **Không cần sửa code.**
+- Nút chặn nằm ở **Windows Firewall**: `State ON`, `Policy BlockInbound`, không có rule cho 8091.
+- Wi-Fi `WiBee 5` đang ở category **Public**.
+- IP máy dev lúc này: **`192.168.0.129`** (Wi-Fi 2), Tailscale `100.95.223.70`.
+  > Đổi so với `192.168.88.97` ghi ở §2 — IP DHCP **đổi theo mạng**, đừng tin số cũ.
+
+### Đã làm (chọn cách A: chỉ mở đúng 1 cổng, không tắt firewall)
+
+```powershell
+# netsh trực tiếp báo "requires elevation" -> phải qua Start-Process -Verb RunAs
+powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList '/c netsh advfirewall firewall add rule name=\"Drive 8091 LAN\" dir=in action=allow protocol=TCP localport=8091 profile=public,private,domain ...' -Wait"
+```
+
+Rule kết quả:
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Name | `Drive 8091 LAN` |
+| Direction / Action | In / **Allow** |
+| Profiles | Domain, **Private**, **Public** |
+| Protocol / LocalPort | TCP / **8091** |
+| RemoteIP | Any |
+
+**Không** tắt firewall, **không** đổi category Wi-Fi sang Private (§2 mạng quán cà phê sẽ
+bị coi là tin cậy). Chỉ mở đúng cổng 8091.
+
+### Kiểm chứng — `lancheck.mjs` (iPhone 13) **5/5 PASS**
+
+Chạy qua **IP LAN `192.168.0.129`**, không dùng localhost:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `GET /` và `/v2/login` qua LAN | 200 |
+| `GET /api/files` chưa login | **401** (phân quyền vẫn đúng) |
+| Trang login tải được | ✅ |
+| Đăng nhập qua LAN | ✅ → `http://192.168.0.129:8091/` |
+| Danh sách file render | ✅ 34 dòng |
+| Không tràn ngang (iPhone 13) | ✅ overflow=0 |
+| Không lỗi console | ✅ |
+
+### Bẫy ghi lại
+- **`isSecure()` chỉ bật cookie `Secure` khi `site_url` là `https://`** (`api/middleware.go:75`).
+  Đang HTTP nên không cần cấu hình gì thêm để đăng nhập qua LAN được; nếu sau này đặt
+  `site_url=https://...` thì cookie `Secure` sẽ **chặn đăng nhập qua HTTP LAN**.
+- **Chrome bỏ qua header `Cross-Origin-Opener-Policy`** khi trang chạy HTTP trên IP LAN
+  (không phải HTTPS/localhost) → sinh **cảnh báo console**. Đây là hành vi bảo mật
+  **đúng của Chrome**, KHÔNG phải lỗi app. Test "không lỗi console" phải **lọc bỏ**
+  cảnh báo này, nếu không sẽ báo động giả.
+- `netsh` từ git bash **luôn** báo `requires elevation` kể cả khi đã ở admin shell của
+  Bash — phải dùng `Start-Process -Verb RunAs` (bấm Yes ở hộp UAC).
+
+### Dùng trên điện thoại
+Cùng Wi-Fi với máy dev, mở: **`http://192.168.0.129:8091`** → login `admin` / `audit-temp-2026`.
+
+> IP là DHCP — nếu đổi mạng or restart router thì phải `ipconfig` lại để lấy IP mới.
+
+### Gỡ rule khi không cần nữa
+```powershell
+powershell -NoProfile -Command "Start-Process cmd -Verb RunAs -ArgumentList '/c netsh advfirewall firewall delete rule name=\"Drive 8091 LAN\"' -Wait"
+```
+
+## 5ac. ĐÃ XONG — Thanh kéo dọc lộ ra trên Safari iOS (iPhone 8 Plus)
+
+**User báo**: "trên iPhone 8 Plus Safari, giao diện thấy dài hơn khung hình, vẫn có thanh kéo dọc".
+
+### Đo trước — trang KHÔNG dài hơn khung
+`vscroll.mjs`: **56 phép đo × 8 thiết bị** (iPhone SE, 13, 11 Pro Max, Pixel 5/7,
+Galaxy S24, Z Fold 6 Cover, iPad mini) → `docH == vh` **mọi trang**, 0 trang dài hơn khung.
+`iphone8plus.mjs` (4 biến thể chiều cao Safari: 736 / 667 / 640 / 553 + xoay ngang) → cũng **35/35 vừa khung**.
+
+⇒ Thanh kéo user thấy **không phải cuộn trang**, mà là thanh của **vùng cuộn bên trong**.
+
+### Nguyên nhân gốc — `scrollbar-width` chỉ Chrome hỗ trợ
+`.no-scrollbar` cũ chỉ có:
+```css
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+```
+Vấn đề **không phải** CSS sai, mà là **7 vùng cuộn lớn chưa được gắn class này**:
+
+| Trang | Vùng cuộn | Trước |
+|---|---|---|
+| `/files` | `min-h-0 flex-1 overflow-auto p-3 pb-24` | **lộ** |
+| `/media` | `m-4 min-h-0 flex-1 overflow-auto rounded-2xl border...` | **lộ** |
+| `/settings` | `h-full overflow-y-auto` | **lộ** |
+| `/trash` `/shared` `/remote` `/users` | cùng pattern `m-4 ... overflow-auto` | **lộ ẩn** (chưa cuộn đủ dài) |
+
+### Đã sửa
+1. Gắn `no-scrollbar` vào **7 chỗ**: `FilesView.vue:646`, `MediaView.vue:110`,
+   `RemoteView.vue:110`, `SharesView.vue:118`, `TrashView.vue:178`,
+   `UsersView.vue:197`, `SettingsView.vue:139`.
+2. Gia cố `.no-scrollbar` trong `style.css`: thêm `-ms-overflow-style: none`,
+   `scrollbar-gutter: auto`, `::-webkit-scrollbar { width:0; height:0 }`.
+
+### Kiểm chứng trên WEBKIT (engine Safari) — `webkit8p.mjs`
+Phải `npx playwright install webkit` (62 MB, **nằm trong project**, giải nén vào
+`%LOCALAPPDATA%\ms-playwright`). Chromium **không** tái hiện được lỗi này.
+
+| | Trước | Sau |
+|---|---|---|
+| Vùng cuộn **hiện** thanh kéo (iPhone 8 Plus, 5 trang) | **6** | **0** |
+| Trang dài hơn khung | 0 | 0 |
+| Tràn ngang | 0 | 0 |
+
+Ảnh chụp WebKit trước/sau: trước có **thumb xám ở mép phải panel file-list**,
+sau **không còn** (đã xác nhận bằng `look_at_image`).
+
+### Hồi quy sau khi sửa
+| Test | Kết quả |
+|---|---|
+| `sweep.mjs` | **105/105, 0 lỗi** |
+| `vscroll.mjs` (8 thiết bị) | **56 đo, 0 trang dài hơn khung** |
+| `flow1` / `flow2` / `flow4` / `flow13` | 9/9 · 15/15 · 12/12 · 14/14 |
+| `go vet` + `go test ./...` | xanh |
+
+### Bẫy ghi lại (quan trọng)
+- **`sweep.mjs` CHỈ đo tràn NGANG** (`right > vw`) — nó **không hề đo chiều dọc**.
+  Vì thế 105/105 XANH mà thanh kéo dọc vẫn lộ. Muốn phát hiện phải đo `scrollHeight`
+  và soi **từng phần tử có `overflow-y: auto/scroll`**.
+- **`scrollbar-width: none` là thuộc tính Firefox/Chromium**; Safari iOS phụ thuộc
+  `::-webkit-scrollbar`. Gặp lỗi "thanh kéo chỉ hiện trên iPhone" **phải test bằng
+  WebKit**, test Chromium sẽ **luôn pass** và che bug.
+- **iPhone 8 Plus Safari có 4 chiều cao viewport khác nhau** (736 / 667 / 640 / 553)
+  tuỳ thanh địa chỉ và thanh công cụ. Test must đo **cả 4**, không chỉ `devices['iPhone 8 Plus']`.
+- Đo "thanh kéo có hiện không" bằng `getComputedStyle` **không đủ tin cậy** ở chế độ
+  overlay scrollbar (iOS/headless). Phải **chụp ảnh + `look_at_image`** để xác nhận.
+
+## 5ad. ĐÃ XONG — `sweep.mjs` nay đo CẢ chiều dọc (chống tái phát §5ac)
+
+### Vấn đề cần sửa
+`sweep.mjs` cũ chỉ đo **tràn ngang** → bug thanh kéo dọc (§5ac) lọt qua 105/105 xanh
+suốt nhiều phiên. Đây là **điểm mù của test**, không phải lỗi code.
+
+### Đã thêm vào `auditFn()` (2 phép đo mới)
+
+| Phép đo | Cách phát hiện |
+|---|---|
+| **Trang cuộn dọc** | `max(html.scrollHeight, body.scrollHeight) > innerHeight + 2` |
+| **Vùng cuộn lộ thanh kéo** | Mọi `body *` có `overflow-y: auto/scroll`, `scrollHeight - clientHeight >= 8`, `height >= 40`, **và không có class `no-scrollbar`** |
+
+Kết quả trả thêm: `vh`, `docH`, `docOverflowY`, `overYPx`, `openScrollers[]`.
+Hàm `isBad()` gộp cả 3 loại lỗi: ngang, dọc, thanh kéo.
+
+Output khi FAIL phân biệt rõ 3 nhãn:
+```
+FAIL iPhone SE (320x568)
+     [THANH KEO] /files   <DIV> h=256 cuonThem=2746px | min-h-0 flex-1 overflow-auto p-3 pb-24
+     [DOC]       /files   docH=900 vh=568 -> dai hon 332px
+     [NGANG]     /files   docSW=412/320 over=true
+```
+
+### Chứng minh test KHÔNG rỗng (bắt buộc làm)
+Tạm **gỡ** `no-scrollbar` khỏi `FilesView.vue` rồi chạy lại:
+
+```
+=== 105 kiểm tra, 7 lỗi ===
+FAIL × 7 thiết bị — đều báo [THANH KEO] /files <DIV> cuonThem=1354..2746px
+```
+
+Khôi phục lại → **105 kiểm tra, 0 lỗi**. Tức là test mới **thực sự bắt được bug**,
+không phải chỉ tăng số cho đẹp.
+
+### Hồi quy sau khi thêm
+| Test | Kết quả |
+|---|---|
+| `sweep.mjs` (đã mở rộng) | **105/105, 0 lỗi** |
+| `flow3` / `flow5` / `flow13` | 12/12 · 17/17 · 14/14 |
+| `webkit8p.mjs` | **0 vùng lộ thanh kéo** |
+| `vscroll.mjs` (8 thiết bị) | 56 đo, 0 trang dài hơn khung |
+
+### Lưu ý khi dùng
+- Sweep vẫn chạy **Chromium**. Chromium **không** hiện overlay scrollbar nên phép đo
+  "thanh kéo" dựa vào **class `no-scrollbar`** (dấu hiệu tĩnh), không dựa vào ảnh.
+  Muốn kiểm **hình ảnh thật** của Safari vẫn phải dùng `webkit8p.mjs`.
+- Ngưỡng `>= 8px` cho `scrollHeight - clientHeight`: vùng cuộn ngắn hơn 8px coi như
+  không đáng kể. Nếu cần khắt khe đổi về `>= 1`.
+
+---
+
 ## 6. Việc tiếp theo (ưu tiên)
 
 0. ~~4 tính năng mới~~ ✅ — tìm kiếm toàn cục (§5u), upload cả thư mục (§5v),
@@ -1656,11 +1934,12 @@ còn `thumbs`/`a.txt` ở `y=400` (khác chỗ → phải cho qua). Ngưỡng 12
 |---|---|
 | `Node` Go: `go vet ./...` + `go test ./...` | pass (api, tgclient, utils) |
 | 13 luồng Playwright | **221 pass, 0 fail** |
-| Responsive sweep | **105, 0 lỗi** |
+| Responsive sweep (**ngang + dọc + thanh kéo**) | **105, 0 lỗi** |
+| Safari/WebKit trên iPhone 8 Plus | **0 vùng lộ thanh kéo** |
 | `flow10` (torrent/yt-dlp bật) | **34/34** |
 
 ```bash
-# Test Go (9 file test)
+# Test Go (11 file test)
 go vet ./... && go test ./...
 
 # Toan bo luong (moi luong tu dang nhap rieng)
@@ -1669,6 +1948,25 @@ for i in 1 2 3 4 5 6 7 8 9 11 12 13; do node .run/ui/flow$i.mjs | tail -1; done
 # Luong 10 can server BAT ytdlp+torrent (xem muc 2)
 node .run/ui/flow10.mjs
 
-# Quet tran ngang
+# Quet responsive: tran NGANG + cuon DOC + vung lo thanh keo (muc 5ad)
 node .run/ui/sweep.mjs
+
+# BAT BUOC sau moi thay doi CSS/overflow: kiem tra tren engine SAFARI (muc 5ac)
+# Chromium KHONG tai hien duoc loi thanh keo cua iOS -> se luon pass gia
+npx playwright install webkit        # chi lan dau, 62 MB
+node .run/ui/webkit8p.mjs            # ky vong: "Vung cuon HIEN thanh keo (loi that): 0"
+
+# Do chieu doc tren 8 thiet bi (iPhone SE..iPad mini) - muc 5ac
+node .run/ui/vscroll.mjs             # ky vong: "0 trang dai hon khung"
 ```
+
+### Vì sao phải chạy CẢ webkit8p.mjs
+
+`waitForTimeout` và `overflow` khác nhau giữa engine:
+
+- **Chromium**: ẩn overlay scrollbar, tôn trọng `scrollbar-width: none`
+  → **luôn xanh** dù code thiếu `no-scrollbar`.
+- **WebKit (Safari iOS)**: chỉ hiểu `::-webkit-scrollbar`
+  → **lộ thanh kéo** nếu quên class.
+
+Đây chính là lý do bug §5ac sống sót qua 105/105 xanh nhiều phiên. **Đừng bỏ bước WebKit.**
