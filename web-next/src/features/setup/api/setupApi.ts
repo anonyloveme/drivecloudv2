@@ -9,14 +9,16 @@ export interface SystemStatus {
   authorized: boolean
   ready: boolean
   running: boolean
-  storage_total: number
-  storage_free: number
+  // Private host capacity is present only for admins.
+  storage_total?: number
+  storage_free?: number
   admin_exists: boolean
   authenticated?: boolean
   is_admin?: boolean
   setup_complete: boolean
   has_default_api: boolean
-  log_group_id: string
+  // Admin or current anonymous setup lease only.
+  log_group_id?: string
 }
 
 export interface TGStatus {

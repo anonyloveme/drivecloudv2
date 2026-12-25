@@ -11,6 +11,7 @@ import (
 )
 
 const setupCookieName = "setup_session"
+const setupContextTokenKey = "setup_lease_verified_token"
 const setupLeaseTTL = 2 * time.Hour
 
 // First-run setup has no owner account yet. Claim a single in-memory lease on
@@ -23,6 +24,8 @@ type setupLease struct {
 	expires      time.Time
 	ownerSession string
 	authStarted  bool
+	apiID        string
+	logGroupID   string
 }
 
 func (l *setupLease) gate(claim, startsAuth, read bool) gin.HandlerFunc {
@@ -47,6 +50,8 @@ func (l *setupLease) gate(claim, startsAuth, read bool) gin.HandlerFunc {
 				l.ownerSession = accountSession
 			}
 			l.authStarted = false
+			l.apiID = ""
+			l.logGroupID = ""
 		} else if subtle.ConstantTimeCompare([]byte(cookie), []byte(l.token)) != 1 || (l.ownerSession != "" && l.ownerSession != accountSession) {
 			l.mu.Unlock()
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "setup_session_in_use"})
@@ -61,6 +66,7 @@ func (l *setupLease) gate(claim, startsAuth, read bool) gin.HandlerFunc {
 		l.expires = now.Add(setupLeaseTTL)
 		token := l.token
 		l.mu.Unlock()
+		c.Set(setupContextTokenKey, token)
 		c.SetSameSite(http.SameSiteStrictMode)
 		c.SetCookie(setupCookieName, token, int(setupLeaseTTL.Seconds()), "/", "", c.Request.TLS != nil || isSecure(), true)
 		c.Next()
@@ -71,6 +77,39 @@ func (l *setupLease) gate(claim, startsAuth, read bool) gin.HandlerFunc {
 			}
 			l.mu.Unlock()
 		}
+	}
+}
+
+// anonymousMetadata is a side-effect-free, non-refreshing read. A setup cookie
+// is not an admin session; it may access only this anonymous lease's own
+// explicit inputs, never values persisted by earlier leases.
+func (l *setupLease) anonymousMetadata(c *gin.Context) (string, string) {
+	cookie, _ := c.Cookie(setupCookieName)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.token == "" || l.ownerSession != "" || !time.Now().Before(l.expires) ||
+		subtle.ConstantTimeCompare([]byte(cookie), []byte(l.token)) != 1 {
+		return "", ""
+	}
+	return l.apiID, l.logGroupID
+}
+
+// rememberSetupMetadata accepts only a lease token set by the server-side
+// gate for this request. Tokens from an expired/replaced lease cannot write
+// into the new lease's private metadata.
+func (l *setupLease) rememberSetupMetadata(c *gin.Context, apiID, groupID *string) {
+	token := c.GetString(setupContextTokenKey)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if token == "" || l.token == "" || !time.Now().Before(l.expires) ||
+		subtle.ConstantTimeCompare([]byte(token), []byte(l.token)) != 1 {
+		return
+	}
+	if apiID != nil {
+		l.apiID = *apiID
+	}
+	if groupID != nil {
+		l.logGroupID = *groupID
 	}
 }
 

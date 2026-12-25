@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -16,25 +18,55 @@ import (
 	"rsc.io/qr"
 )
 
+// readSetupAdministrator distinguishes a genuinely absent first-run admin from
+// a database failure. A failed read must not grant access to setup metadata.
+func readSetupAdministrator() (string, error) {
+	var name string
+	err := database.RODB.Get(&name, "SELECT value FROM settings WHERE key = ?", "admin_username")
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
+func setupMetadataHeaders(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	c.Writer.Header().Add("Vary", "Cookie")
+}
+
 func (h *Handler) handleGetSetup(c *gin.Context) {
-	adminUser := database.GetSetting("admin_username")
+	setupMetadataHeaders(c)
+	adminUser, err := readSetupAdministrator()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "status_unavailable"})
+		return
+	}
+	token, _ := c.Cookie("session_token")
+	sessionUsername := database.LookupSessionUser(token)
+	isAdmin := adminUser != "" && sessionUsername == adminUser
+	if adminUser != "" && !isAdmin {
+		c.Redirect(http.StatusFound, "/v2/login")
+		return
+	}
 	setCSRFCookie(c)
 
-	dbAPIID := database.GetSetting("api_id")
-
-	apiIDShow := ""
-	apiHashShow := ""
-	if dbAPIID != "" {
-		apiIDShow = dbAPIID
-
+	apiIDShow, groupShow := "", ""
+	if isAdmin {
+		apiIDShow = database.GetSetting("api_id")
+		groupShow = h.cfg.LogGroupID
+	} else {
+		// Fresh installs expose only metadata supplied by this exact setup
+		// lease. Never disclose stored values from an expired/previous lease.
+		apiIDShow, groupShow = h.setupLease.anonymousMetadata(c)
 	}
-
 	c.HTML(http.StatusOK, "setup.html", gin.H{
 		"version":         h.cfg.Version,
 		"api_id":          apiIDShow,
-		"api_hash":        apiHashShow,
+		"api_hash":        "",
 		"has_default_api": config.DefaultAPIIDStr != "" && config.DefaultAPIIDStr != "0",
-		"log_group_id":    h.cfg.LogGroupID,
+		"log_group_id":    groupShow,
 		"admin_exists":    adminUser != "",
 	})
 }
@@ -100,6 +132,8 @@ func (h *Handler) handleSetupConfig(c *gin.Context) {
 		h.cfg.APIID = 0
 		h.cfg.APIHash = ""
 		h.cfg.LoadFromDB(database.GetSetting)
+		clearID := ""
+		h.setupLease.rememberSetupMetadata(c, &clearID, nil)
 
 		database.LogAuditFromCtx(c, database.GetSetting("admin_username"), database.AuditActionSetupConfig, "api_credentials_default", database.AuditStatusOK)
 		c.JSON(http.StatusOK, gin.H{"status": "success"})
@@ -120,6 +154,8 @@ func (h *Handler) handleSetupConfig(c *gin.Context) {
 
 	h.cfg.APIID = apiID
 	h.cfg.APIHash = apiHash
+	configuredID := strconv.Itoa(apiID)
+	h.setupLease.rememberSetupMetadata(c, &configuredID, nil)
 
 	database.LogAuditFromCtx(c, database.GetSetting("admin_username"), database.AuditActionSetupConfig, "api_credentials", database.AuditStatusOK)
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
@@ -209,6 +245,7 @@ func (h *Handler) handleSetupTGTestLogGroup(c *gin.Context) {
 		return
 	}
 
+	h.setupLease.rememberSetupMetadata(c, nil, &logGroupID)
 	h.startTG(h.cfg)
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
@@ -224,24 +261,43 @@ func (h *Handler) handleSetupRestart(c *gin.Context) {
 }
 
 func (h *Handler) handleSystemStatus(c *gin.Context) {
-	total, free, _ := utils.GetDiskSpace(".")
-	adminUser := database.GetSetting("admin_username")
+	setupMetadataHeaders(c)
+	adminUser, err := readSetupAdministrator()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "status_unavailable"})
+		return
+	}
 	token, _ := c.Cookie("session_token")
 	sessionUsername := database.LookupSessionUser(token)
 	isAdmin := sessionUsername != "" && sessionUsername == adminUser
-	c.JSON(http.StatusOK, gin.H{
+	ready := tgclient.IsSystemReady()
+	// The public status is required for routing/login/setup; make it an
+	// explicit allowlist. Operational booleans are not private settings.
+	response := gin.H{
 		"authorized":      tgclient.IsAuthorized(),
-		"ready":           tgclient.IsSystemReady(),
+		"ready":           ready,
 		"running":         tgclient.IsRunning(),
-		"storage_total":   total,
-		"storage_free":    free,
 		"admin_exists":    adminUser != "",
 		"authenticated":   sessionUsername != "",
 		"is_admin":        isAdmin,
-		"setup_complete":  adminUser != "" && tgclient.IsSystemReady(),
+		"setup_complete":  adminUser != "" && ready,
 		"has_default_api": config.DefaultAPIIDStr != "" && config.DefaultAPIIDStr != "0",
-		"log_group_id":    h.cfg.LogGroupID,
-	})
+	}
+	if isAdmin {
+		// Do not return host disk capacity or storage peer ID to signed-out
+		// clients or child accounts.
+		total, free, _ := utils.GetDiskSpace(".")
+		response["storage_total"] = total
+		response["storage_free"] = free
+		response["log_group_id"] = h.cfg.LogGroupID
+	} else if adminUser == "" {
+		// An anonymous setup lease can resume *its own* verified group only;
+		// no previous lease's saved metadata or host disk can be read.
+		if _, group := h.setupLease.anonymousMetadata(c); group != "" {
+			response["log_group_id"] = group
+		}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (h *Handler) handleSetupTGStatus(c *gin.Context) {
