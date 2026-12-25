@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isPreviewable } from '@/features/media/utils/fileType'
 import {
@@ -45,7 +45,7 @@ const emit = defineEmits<{
   sorted: [files: FileItem[]]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 // ──────────────────────────────────────────────
 // Sort
@@ -103,7 +103,7 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString(undefined, {
+  return new Date(dateStr).toLocaleDateString(locale.value, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -137,6 +137,8 @@ const contextMenuFile = ref<FileItem | null>(null)
 const contextMenuPos = ref({ x: 0, y: 0 })
 const CONTEXT_MENU_WIDTH = 180
 const CONTEXT_MENU_HEIGHT = 220
+const menuEl = ref<HTMLElement | null>(null)
+let opener: HTMLElement | null = null
 
 // ──────────────────────────────────────────────
 // Mở / chọn dòng
@@ -189,6 +191,7 @@ function openRowMenu(file: FileItem, event: MouseEvent) {
   contextMenuFile.value = file
 
   const trigger = event.currentTarget as HTMLElement | null
+  opener = trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]') ?? null
   const triggerRect = trigger?.getBoundingClientRect()
   // Keyboard activation reports 0,0; anchor the menu to the trigger instead.
   const rawX = event.clientX || (triggerRect ? triggerRect.right - CONTEXT_MENU_WIDTH : 0)
@@ -201,16 +204,42 @@ function openRowMenu(file: FileItem, event: MouseEvent) {
     y: Math.min(Math.max(8, rawY), maxY),
   }
   contextMenuVisible.value = true
+  void nextTick(() => {
+    if (!contextMenuVisible.value || !menuEl.value) return
+    const box = menuEl.value.getBoundingClientRect()
+    contextMenuPos.value = {
+      x: Math.max(8, Math.min(rawX, window.innerWidth - box.width - 8)),
+      y: Math.max(8, Math.min(rawY, window.innerHeight - box.height - 8)),
+    }
+    menuEl.value.querySelector<HTMLButtonElement>('button')?.focus({preventScroll:true})
+  })
 }
 
 function closeContextMenu() {
   contextMenuVisible.value = false
 }
 
+function restoreMenuFocus() {
+  closeContextMenu()
+  if (opener?.isConnected) opener.focus({preventScroll:true})
+}
+
+function onMenuKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); restoreMenuFocus(); return }
+  if (e.key === 'Tab') { restoreMenuFocus(); return }
+  const items = Array.from(menuEl.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+  if (!items.length || !['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return
+  e.preventDefault()
+  const at = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length-1 :
+    (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+  items[next]?.focus()
+}
+
 function onContextAction(action: string) {
   if (!contextMenuFile.value) return
   const file = contextMenuFile.value
-  closeContextMenu()
+  restoreMenuFocus()
 
   switch (action) {
     case 'open':
@@ -303,7 +332,7 @@ function onContextAction(action: string) {
         <!-- Checkbox: cách chọn rõ ràng, không cần phím như v1. Luôn hiện
              (không chỉ khi hover) để biết mình đã chọn gì. -->
         <label
-          class="flex w-8 shrink-0 cursor-pointer items-center justify-center max-sm:w-11"
+          class="flex w-8 shrink-0 cursor-pointer items-center justify-center max-sm:w-11 max-sm:min-h-11"
           @click.stop
           @dblclick.stop
         >
@@ -335,14 +364,13 @@ function onContextAction(action: string) {
              Click vào tên = MỞ (giống Google Drive), KHÔNG phải chọn. -->
         <div
           class="flex min-w-0 flex-1 flex-col justify-center"
-          @click="onNameClick(file, $event)"
         >
           <div class="flex min-w-0 items-center gap-1.5">
-            <span
-              class="text-sm font-bold text-slate-800 line-clamp-2 sm:truncate dark:text-slate-100"
+            <button type="button" :aria-label="file.filename" @click.stop="onNameClick(file, $event)"
+              class="min-w-0 text-start max-sm:min-h-11 focus-visible:ring-2 focus-visible:ring-primary-500 text-sm font-bold text-slate-800 line-clamp-2 sm:truncate dark:text-slate-100"
             >
               {{ file.filename }}
-            </span>
+            </button>
             <Share2 v-if="file.share_token" :size="12" class="shrink-0 text-primary-400" />
             <span
               v-if="selectedIds.has(file.id)"
@@ -385,6 +413,7 @@ function onContextAction(action: string) {
         <div class="flex w-9 shrink-0 justify-end max-sm:w-11">
           <button
             class="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 opacity-0 transition-all hover:bg-slate-200/70 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 max-lg:opacity-100 max-sm:h-11 max-sm:w-11 dark:hover:bg-white/10 dark:hover:text-white"
+            aria-haspopup="menu" :aria-expanded="contextMenuVisible && contextMenuFile?.id === file.id"
             :title="t('actions')"
             :aria-label="t('actions')"
             @click.stop="openRowMenu(file, $event)"
@@ -398,54 +427,54 @@ function onContextAction(action: string) {
     <!-- Context menu -->
     <Teleport to="body">
       <div
-        v-if="contextMenuVisible"
-        class="fixed z-50 min-w-[180px] overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-white/10 dark:bg-slate-900"
+        v-if="contextMenuVisible" ref="menuEl" role="menu" :aria-label="t('actions')" @keydown="onMenuKey"
+        class="fixed z-50 min-w-[180px] max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-white/10 dark:bg-slate-900"
         :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }"
         @click.stop
       >
         <button
           v-if="contextMenuFile?.is_folder"
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('open')"
         >
           <ExternalLink :size="14" /> {{ t('files.open') }}
         </button>
         <button
           v-if="!contextMenuFile?.is_folder"
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('download')"
         >
           <Download :size="14" /> {{ t('download') }}
         </button>
         <button
           v-else
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('download')"
         >
           <Download :size="14" /> {{ t('download_folder') }}
         </button>
         <button
           v-if="contextMenuFile && !contextMenuFile.is_folder && isPreviewable(contextMenuFile.mime_type, contextMenuFile.filename)"
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('quicklook')"
         >
           <Eye :size="14" /> {{ t('files.quick_look') }}
         </button>
         <button
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('rename')"
         >
           <Pencil :size="14" /> {{ t('rename') }}
         </button>
         <button
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:min-h-0 dark:text-slate-200 dark:hover:bg-white/5"
           @click="onContextAction('share')"
         >
           <Share2 :size="14" /> {{ t('share_link') }}
         </button>
         <div class="my-1 h-px bg-slate-100 dark:bg-white/10" />
         <button
-          class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-rose-600 hover:bg-rose-50 sm:min-h-0 dark:text-rose-300 dark:hover:bg-rose-500/10"
+          role="menuitem" tabindex="-1" class="flex w-full min-h-11 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-bold text-rose-600 hover:bg-rose-50 sm:min-h-0 dark:text-rose-300 dark:hover:bg-rose-500/10"
           @click="onContextAction('delete')"
         >
           <Trash2 :size="14" /> {{ t('delete') }}

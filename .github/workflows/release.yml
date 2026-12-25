@@ -38,6 +38,19 @@ jobs:
           chmod +x build-frontend.sh
           ./build-frontend.sh
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web-next/package-lock.json
+
+      - name: Build Vue SPA
+        working-directory: web-next
+        run: |
+          npm ci
+          npm run build
+
       - name: Generate Custom Changelog
         run: |
           echo "## 🚀 What's New" > custom_changelog.md

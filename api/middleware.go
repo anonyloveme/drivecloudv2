@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -20,24 +21,30 @@ import (
 
 type chunkState struct {
 	sync.Mutex
-	received      map[int]bool
-	uploadStarted bool // guards against double-trigger in concurrent chunk finalization
+	received         map[int]bool
+	initialized      bool
+	uploadStarted    bool // guards against double-trigger in concurrent chunk finalization
+	cancelled        bool
+	cancelProcessing context.CancelFunc
+	owner            string
+	filename         string
+	path             string
+	chunkSize        int64
+	totalSize        int64
+	totalChunks      int
+	overwrite        bool
 }
 
 var (
 	chunkTrackerSync sync.Map // map[string]*chunkState
 	loginAttempts    sync.Map
-	publicRL         sync.Map // map[string]*publicRateEntry
+	publicRL         = newPublicRateLimiter()
+	shareVerifyRL    = newPublicRateLimiter()
 )
 
 type loginAttempt struct {
 	count int
 	last  time.Time
-}
-
-type publicRateEntry struct {
-	count       int
-	windowStart time.Time
 }
 
 // publicRateLimit returns a gin middleware that limits requests per IP for
@@ -46,16 +53,19 @@ func publicRateLimit() gin.HandlerFunc {
 	const maxReq = 60
 	const window = time.Minute
 	return func(c *gin.Context) {
-		ip := c.ClientIP()
-		now := time.Now()
-		val, _ := publicRL.LoadOrStore(ip, &publicRateEntry{})
-		entry := val.(*publicRateEntry)
-		if now.Sub(entry.windowStart) > window {
-			entry.count = 0
-			entry.windowStart = now
+		if !publicRL.allow(c.ClientIP(), time.Now(), maxReq, window) {
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "rate_limit_exceeded"})
+			return
 		}
-		entry.count++
-		if entry.count > maxReq {
+		c.Next()
+	}
+}
+
+// shareVerifyRateLimit has a separate quota so repeated bcrypt work cannot
+// consume or bypass the download/streaming budget.
+func shareVerifyRateLimit() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !shareVerifyRL.allow(c.ClientIP(), time.Now(), 10, time.Minute) {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "rate_limit_exceeded"})
 			return
 		}
@@ -126,7 +136,7 @@ func securityHeadersMiddleware() gin.HandlerFunc {
 		c.Header("X-Frame-Options", "SAMEORIGIN")
 
 		path := c.Request.URL.Path
-		isEpubResource := strings.Contains(path, "/epub/resource/")
+		isEpubResource := strings.Contains(path, "/epub/resource/") || strings.Contains(path, "/epub/resource-v2/")
 		isComicPage := strings.Contains(path, "/cbz/page")
 		if isEpubResource || isComicPage {
 			c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; sandbox")
@@ -200,6 +210,12 @@ func setupCheckMiddleware() gin.HandlerFunc {
 		// v2 auth/setup SPA pages — always serve the shell; the SPA and the
 		// APIs enforce access. The legacy /login and /setup pages stay intact.
 		if path == "/v2" || strings.HasPrefix(path, "/v2/") || path == "/telegram-setup" {
+			c.Next()
+			return
+		}
+
+		// File requests enforce availability and token scope in their own handlers.
+		if strings.HasPrefix(path, "/r/") && adminUser != "" {
 			c.Next()
 			return
 		}
@@ -382,6 +398,8 @@ type gzipResponseWriter struct {
 	gin.ResponseWriter
 	writer io.Writer
 }
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
 func (g *gzipResponseWriter) Write(data []byte) (int, error) {
 	// Handlers (notably http.FileServer and Gin's Data renderer) set

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { api } from '@/shared/api/apiClient'
 
 const routes = [
+  {path: "/r/:token", name:"file-request", component:()=>import("@/features/public-share/views/FileRequestView.vue"), meta:{public:true}},
   {
     path: '/s/:token',
     name: 'share-page',
@@ -44,6 +45,41 @@ const routes = [
         redirect: '/',
       },
       {
+        path: 'home',
+        name: 'smart-home',
+        component: () => import('@/features/home/views/HomeView.vue'),
+      },
+      {
+        path: 'activity',
+        name: 'storage-history',
+        component: () => import('@/features/home/views/ActivityView.vue'),
+      },
+      {
+        path: 'tools',
+        name: 'tools-hub',
+        component: () => import('@/features/tools/views/ToolsHubView.vue'),
+      },
+      {
+        path: 'tools/image',
+        name: 'image-studio',
+        component: () => import('@/features/tools/views/ImageToolView.vue'),
+      },
+      {
+        path: 'tools/zip',
+        name: 'zip-tools',
+        component: () => import('@/features/tools/views/ZipToolView.vue'),
+      },
+      {
+        path: 'tools/pdf',
+        name: 'pdf-tools',
+        component: () => import('@/features/tools/views/PdfToolView.vue'),
+      },
+      {
+        path: 'tools/excel-print',
+        name: 'excel-print',
+        component: () => import('@/features/tools/views/ExcelPrintView.vue'),
+      },
+      {
         path: 'shared',
         name: 'shared',
         component: () => import('@/features/share/views/SharesView.vue'),
@@ -62,6 +98,11 @@ const routes = [
         path: 'remote',
         name: 'remote',
         component: () => import('@/features/remote/views/RemoteView.vue'),
+      },
+      {
+        path: 'tools/base64',
+        name: 'base64',
+        component: () => import('@/features/tools/views/Base64WorkspaceView.vue'),
       },
       {
         path: 'users',

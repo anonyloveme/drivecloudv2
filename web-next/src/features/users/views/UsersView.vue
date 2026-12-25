@@ -18,7 +18,7 @@ import ConfirmActionDialog from '@/shared/components/ConfirmActionDialog.vue'
 import PageHero from '@/shared/components/PageHero.vue'
 import type { User } from '@/shared/types'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { isAdmin, setAdmin } = useAdmin()
 const { users, isLoading, error, refetch } = useUsersQuery()
 const createMut = useCreateUser()
@@ -122,7 +122,7 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString(undefined, {
+  return new Date(dateStr).toLocaleDateString(locale.value, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -131,7 +131,7 @@ function formatDate(dateStr: string): string {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div class="flex h-full min-w-0 w-full flex-col overflow-hidden">
     <!-- Not authorized -->
     <div
       v-if="isAdmin === false"
@@ -158,11 +158,11 @@ function formatDate(dateStr: string): string {
             </span>
           </template>
           <template #actions>
-            <button class="btn-glass !py-2" @click="openCreateDialog">
+            <button class="btn-glass !py-2 max-sm:min-h-11 max-sm:min-w-11" :aria-label="t('create_account')" @click="openCreateDialog">
               <Plus :size="16" />
               {{ t('create_account') }}
             </button>
-            <button class="btn-glass !py-2" @click="refetch()">
+            <button class="btn-glass !py-2 max-sm:min-h-11 max-sm:min-w-11" :aria-label="t('refresh')" :title="t('refresh')" @click="refetch()">
               <RefreshCw :size="16" :class="isLoading ? 'animate-spin' : ''" />
               <span class="hidden sm:inline">{{ t('refresh') }}</span>
             </button>
@@ -197,8 +197,8 @@ function formatDate(dateStr: string): string {
         class="no-scrollbar m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
       >
         <div
-          class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 sm:grid"
-          style="grid-template-columns: 1fr 140px 100px 100px 80px"
+          class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 xl:grid"
+          style="grid-template-columns: minmax(0, 1fr) 140px 100px 100px 100px"
         >
           <span>{{ t('username') }}</span>
           <span>{{ t('date') }}</span>
@@ -219,47 +219,47 @@ function formatDate(dateStr: string): string {
         <div
           v-for="user in users"
           :key="user.id"
-          class="group flex flex-col gap-1.5 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 sm:grid sm:items-center sm:gap-2 sm:py-2.5"
-          style="grid-template-columns: 1fr 140px 100px 100px 80px"
+          class="group flex flex-col gap-1.5 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 xl:grid xl:items-center xl:gap-2 xl:py-2.5"
+          style="grid-template-columns: minmax(0, 1fr) 140px 100px 100px 100px"
         >
           <div class="flex min-w-0 items-center gap-2">
             <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ user.username }}</span>
             <!-- Actions stay reachable on touch: hover-only reveal never fires there -->
-            <div class="flex shrink-0 items-center gap-1 sm:hidden">
+            <div class="flex shrink-0 items-center gap-1 xl:hidden">
               <button
-                class="rounded-md p-2 text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
-                :title="t('reset_password')"
+                class="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+                :title="t('reset_password')" :aria-label="t('reset_password')"
                 @click="handleResetPassword(user)"
               >
                 <RotateCcw :size="16" />
               </button>
               <button
-                class="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
-                :title="t('delete')"
+                class="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
+                :title="t('delete')" :aria-label="t('delete')"
                 @click="handleDelete(user)"
               >
                 <Trash2 :size="16" />
               </button>
             </div>
           </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 sm:contents">
-            <span class="sm:text-sm">{{ formatDate(user.created_at) }}</span>
-            <span class="sm:text-center sm:text-sm">{{ user.file_count }} {{ t('items_suffix') }}</span>
-            <span class="sm:text-center sm:text-sm">{{ formatBytes(user.total_size) }}</span>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 xl:contents">
+            <span class="xl:text-sm">{{ formatDate(user.created_at) }}</span>
+            <span class="xl:text-center xl:text-sm">{{ user.file_count }} {{ t('items_suffix') }}</span>
+            <span class="xl:text-center xl:text-sm">{{ formatBytes(user.total_size) }}</span>
           </div>
           <div
-            class="hidden items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 sm:flex"
+            class="hidden items-center gap-1 xl:flex"
           >
             <button
-              class="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
-              :title="t('reset_password')"
+              class="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+              :title="t('reset_password')" :aria-label="t('reset_password')"
               @click="handleResetPassword(user)"
             >
               <RotateCcw :size="14" />
             </button>
             <button
-              class="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
-              :title="t('delete')"
+              class="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
+              :title="t('delete')" :aria-label="t('delete')"
               @click="handleDelete(user)"
             >
               <Trash2 :size="14" />
@@ -399,7 +399,7 @@ function formatDate(dateStr: string): string {
       />
       <ConfirmActionDialog
         :open="showResetConfirm"
-        :title="t('reset_password')"
+        :title="t('reset_password')" :aria-label="t('reset_password')"
         :message="t('reset_password_confirm_msg', { username: resetTarget?.username ?? '' })"
         :confirm-label="t('reset_password')"
         variant="warning"

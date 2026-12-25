@@ -11,6 +11,7 @@ import {
   FolderPlus,
   FolderUp,
   Globe2,
+  Cloud,
   LayoutGrid,
   RefreshCw,
   Upload,
@@ -41,7 +42,7 @@ import FilePreviewModal from '@/features/media/components/FilePreviewModal.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 // ──────────────────────────────────────────────
 // Path (route query)
@@ -483,7 +484,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col gap-4 overflow-hidden p-4 md:p-6">
+  <div class="relative flex h-full min-w-0 w-full flex-col gap-4 overflow-hidden p-4 md:p-6">
     <!-- Header phẳng kiểu Google Drive: tiêu đề + hành động, không banner -->
     <header class="flex shrink-0 flex-wrap items-center gap-2">
       <div class="flex min-w-0 items-start gap-3">
@@ -513,17 +514,22 @@ onUnmounted(() => {
       </div>
 
       <div class="ml-auto flex items-center gap-2">
+        <button type="button" class="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:px-3 dark:text-slate-300 dark:hover:bg-white/10" :title="locale.startsWith('vi') ? 'Nhập từ Google Drive' : 'Import from Google Drive'" :aria-label="locale.startsWith('vi') ? 'Nhập từ Google Drive' : 'Import from Google Drive'" @click="router.push({ name: 'remote', query: { tab: 'gdrive', path: currentPath } })"><Cloud :size="16" /><span class="hidden xl:inline">{{ locale.startsWith('vi') ? 'Nhập từ Google Drive' : 'Import from Google Drive' }}</span></button>
         <button
-          class="hidden items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:flex dark:text-slate-300 dark:hover:bg-white/10"
+          type="button"
+          class="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:px-3 dark:text-slate-300 dark:hover:bg-white/10"
           :title="t('nav.remote_upload')"
-          @click="router.push('/remote')"
+          :aria-label="t('nav.remote_upload')"
+          @click="router.push({ name: 'remote', query: { path: currentPath } })"
         >
           <Globe2 :size="16" />
           <span class="hidden md:inline">{{ t('nav.remote_upload') }}</span>
         </button>
         <button
-          class="hidden items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:flex dark:text-slate-300 dark:hover:bg-white/10"
+          type="button"
+          class="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:px-3 dark:text-slate-300 dark:hover:bg-white/10"
           :title="t('files.new_folder')"
+          :aria-label="t('files.new_folder')"
           @click="showCreateFolder = true"
         >
           <FolderPlus :size="16" />
@@ -574,7 +580,7 @@ onUnmounted(() => {
           <div class="flex items-center gap-2">
             <FileBreadcrumb :current-path="currentPath" @navigate="navigateTo" />
             <button
-              class="icon-btn ml-auto !h-8 !w-8"
+              class="icon-btn ml-auto !h-11 !w-11 sm:!h-8 sm:!w-8"
               :title="t('refresh')"
               @click="refetch()"
             >
@@ -643,7 +649,12 @@ onUnmounted(() => {
         </div>
 
         <!-- Content -->
-        <div v-else class="no-scrollbar min-h-0 flex-1 overflow-auto p-3 pb-24" @click="handleBlankClick">
+        <div
+          v-else
+          class="no-scrollbar min-h-0 flex-1 overflow-auto p-3"
+          :class="showFab ? 'pb-24' : 'pb-[calc(5rem_+_min(45vh,380px))] sm:pb-24'"
+          @click="handleBlankClick"
+        >
           <FileTable
             v-if="viewMode === 'list'"
             :files="visibleFiles"

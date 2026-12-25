@@ -80,10 +80,10 @@ function confirmDelete() {
     </div>
 
     <!-- API Key display -->
-    <div v-if="apiKey" class="max-w-md">
+    <div v-if="apiKey" class="w-full min-w-0 max-w-3xl">
       <label class="mb-1 block text-xs font-medium text-slate-500">{{ t('label_api_key') }}</label>
       <div class="flex items-center gap-2">
-        <code class="flex-1 truncate rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-900">
+        <code class="min-w-0 flex-1 truncate rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-900">
           {{ apiKey }}
         </code>
         <button class="rounded-lg p-2 text-slate-400 hover:text-primary-500" @click="copyKey">

@@ -25,3 +25,12 @@ telecloud-*
 # Docs and test scripts are not needed at runtime.
 docs/
 web-next/.gitignore
+
+# Never send instance credentials, encryption keys, databases or sessions to the daemon.
+.env
+.env.*
+**/master.key
+**/session.json
+**/*.db
+**/*.db-*
+data/

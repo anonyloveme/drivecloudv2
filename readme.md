@@ -53,7 +53,7 @@
 * 🗄️ **Đa cơ sở dữ liệu**: Hỗ trợ **SQLite**, **MySQL** và **PostgreSQL** cho các hệ thống lớn.
 * 🗑️ **Thùng rác**: Lưu trữ và khôi phục các tệp đã xóa, bảo vệ dữ liệu khỏi việc xóa nhầm.
 * 🔒 **Bảo mật chia sẻ**: Thiết lập mật khẩu bảo vệ cho các liên kết chia sẻ tệp và thư mục.
-* 🛡️ **Sao lưu tự động**: Tự động sao lưu hàng ngày cơ sở dữ liệu và thumbnails trực tiếp vào Telegram.
+* 🛡️ **Sao lưu và khôi phục**: Tính năng sao lưu tự động lên Telegram và khôi phục trực tiếp từ bản sao lưu cũ đã được tạm khóa để bảo vệ dữ liệu. Phiên bản này chưa cung cấp quy trình sao lưu mã hóa chia phần và khôi phục ngoại tuyến mới. Quản trị viên cần duy trì bản sao lưu được bảo vệ, đã kiểm chứng, của cơ sở dữ liệu cùng khóa mã hóa tương ứng.
 * 🌐 **Đa ngôn ngữ**: Hỗ trợ Tiếng Việt, Tiếng Anh, Tiếng Trung, Tiếng Nhật, Tiếng Nga và nhiều ngôn ngữ khác.
 
 ---

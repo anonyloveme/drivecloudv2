@@ -6,12 +6,15 @@
 import { useI18n } from 'vue-i18n'
 import { X, RotateCcw, CheckCircle2, AlertCircle, Loader2 } from '@lucide/vue'
 import type { UploadTask } from '../composables/useUploadQueue'
+import { googleImportPercent } from '@/features/remote/utils/googleImportProgress'
+import GoogleImportTaskDetails from '@/features/remote/components/GoogleImportTaskDetails.vue'
 
 defineProps<{ task: UploadTask }>()
 
 const emit = defineEmits<{
   cancel: []
   retry: []
+  dismiss: []
 }>()
 
 const { t } = useI18n()
@@ -38,6 +41,7 @@ function formatEta(seconds: number): string {
 }
 
 function phaseLabel(task: UploadTask): string {
+  if (task.cancelPending) return t('upload.cancel_pending')
   switch (task.phase) {
     case 'queued':
       return t('upload.phase_queued')
@@ -53,12 +57,15 @@ function phaseLabel(task: UploadTask): string {
       return t('upload.phase_error')
     case 'cancelled':
       return t('upload.phase_cancelled')
+    case 'unknown':
+      return t('upload.phase_unknown')
     default:
       return ''
   }
 }
 
 function activeProgress(task: UploadTask): number {
+  if (task.googleImport) return googleImportPercent(task.googleImport)
   if (task.phase === 'uploading') return task.phaseAProgress
   if (task.phase === 'processing') return task.phaseBProgress
   if (task.phase === 'done') return 100
@@ -105,7 +112,12 @@ function activeProgress(task: UploadTask): number {
             {{ activeProgress(task) }}%
           </span>
         </div>
-        <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+        <div
+          class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
+          :role="task.phase === 'uploading' || task.phase === 'processing' ? 'progressbar' : undefined"
+          :aria-label="task.phase === 'uploading' || task.phase === 'processing' ? phaseLabel(task) : undefined"
+          :aria-valuenow="task.phase === 'uploading' || task.phase === 'processing' ? activeProgress(task) : undefined"
+        >
           <div
             class="h-full rounded-full transition-all duration-300"
             :class="{
@@ -122,14 +134,25 @@ function activeProgress(task: UploadTask): number {
 
       <!-- Speed + ETA (chỉ hiện khi đang upload) -->
       <p
-        v-if="task.phase === 'uploading' || task.phase === 'processing'"
+        v-if="!task.googleImport && (task.phase === 'uploading' || task.phase === 'processing')"
         class="mt-0.5 text-xs text-slate-400"
       >
         {{ formatSpeed(task.speed) }} · ETA {{ formatEta(task.eta) }}
       </p>
 
+      <GoogleImportTaskDetails v-if="task.googleImport" :task-id="task.taskId" :progress="task.googleImport" :status="task.phase" :show-title="false" />
+
+      <p v-if="task.syncIssue === 'cancel_failed'" role="status" class="mt-1 break-words text-xs text-amber-700 dark:text-amber-300">
+        {{ t('upload.cancel_failed') }}
+      </p>
+      <p v-if="task.phase === 'unknown'" role="status" class="mt-1 break-words text-xs text-amber-700 dark:text-amber-300">
+        {{ t('upload.status_unknown') }}
+      </p>
+      <p v-if="task.syncIssue === 'owner_changed'" role="alert" class="mt-1 break-words text-xs font-medium text-red-700 dark:text-red-300">
+        {{ t('upload.owner_changed') }}
+      </p>
       <!-- Error message -->
-      <p v-if="task.phase === 'error' && task.errorMessage" class="mt-0.5 text-xs text-red-500">
+      <p v-if="task.phase === 'error' && task.errorMessage" class="mt-0.5 break-words text-xs text-red-700 dark:text-red-300">
         {{ task.errorMessage }}
       </p>
     </div>
@@ -138,16 +161,32 @@ function activeProgress(task: UploadTask): number {
     <div class="shrink-0">
       <button
         v-if="task.phase === 'uploading' || task.phase === 'processing' || task.phase === 'queued'"
-        class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+        type="button"
+        class="grid size-11 place-items-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-red-700 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-red-300"
         :title="t('upload.cancel')"
+        :aria-label="t('upload.cancel')"
+        :disabled="task.cancelPending"
         @click="emit('cancel')"
       >
         <X :size="16" />
       </button>
       <button
-        v-if="task.phase === 'error'"
-        class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+        v-if="task.phase === 'unknown' || (task.phase === 'error' && (task.syncIssue === 'owner_changed' || !!task.googleImport))"
+        type="button"
+        class="grid size-11 place-items-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+        :title="t('upload.dismiss_status')"
+        :aria-label="t('upload.dismiss_status')"
+        @click="emit('dismiss')"
+      >
+        <X :size="16" />
+      </button>
+      <button
+        v-if="task.phase === 'error' && task.syncIssue !== 'owner_changed' && !task.googleImport"
+        type="button"
+        class="grid size-11 place-items-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-primary-700 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-primary-200"
         :title="t('upload.retry')"
+        :aria-label="t('upload.retry')"
+        :disabled="task.cancelPending"
         @click="emit('retry')"
       >
         <RotateCcw :size="16" />

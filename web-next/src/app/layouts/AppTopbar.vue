@@ -13,12 +13,13 @@ import {
   ShieldCheck,
   Sun,
   UserRound,
+  Wrench,
 } from '@lucide/vue'
 import { api } from '@/shared/api/apiClient'
 import { useTheme } from '@/shared/composables/useTheme'
 import { useAdmin, useUserSettingsQuery } from '@/features/settings/composables/useSettings'
 
-defineProps<{ wsConnected: boolean }>()
+const props = defineProps<{ wsConnected: boolean; mobileSidebarOpen: boolean }>()
 const emit = defineEmits<{ toggleMobileSidebar: [] }>()
 
 const route = useRoute()
@@ -27,9 +28,18 @@ const { mode, setMode } = useTheme()
 const { data: userSettings } = useUserSettingsQuery()
 
 const openMenu = ref<'lang' | 'theme' | 'user' | null>(null)
+watch(() => props.mobileSidebarOpen, (open) => { if (open) openMenu.value = null })
 
 const titleKeys: Record<string, string> = {
   files: 'nav.my_files',
+  'smart-home': 'smart.home.title',
+  'storage-history': 'smart.activity.title',
+  base64: 'nav.base64',
+  'tools-hub': 'tools_hub.title',
+  'image-studio': 'tools_hub.image_title',
+  'zip-tools': 'tools_hub.zip_title',
+  'pdf-tools': 'tools_hub.pdf_title',
+  'excel-print': 'tools_hub.excel_title',
   shared: 'nav.shared_files',
   trash: 'nav.trash',
   media: 'nav.media_player',
@@ -39,6 +49,7 @@ const titleKeys: Record<string, string> = {
 }
 
 const pageTitle = computed(() => t(titleKeys[String(route.name)] ?? 'app_name'))
+const isToolDetail = computed(() => route.path.startsWith('/tools/'))
 const username = computed(() => userSettings.value?.username || 'admin')
 // Strict: `is_admin` is absent while the query is loading, and a child account
 // must never be treated as admin by default.
@@ -109,7 +120,7 @@ async function handleLogout() {
   <div v-if="openMenu" class="fixed inset-0 z-40" @click="openMenu = null" />
 
   <header
-    class="relative z-50 flex h-16 shrink-0 items-center gap-3 border-b border-slate-200/70 bg-white/75 px-3 backdrop-blur-xl dark:border-white/10 dark:bg-[#080d1c]/80 md:px-6"
+    class="relative z-50 flex h-16 w-full min-w-0 shrink-0 items-center gap-2 sm:gap-3 border-b border-slate-200/70 bg-white/75 px-3 backdrop-blur-xl dark:border-white/10 dark:bg-[#080d1c]/80 md:px-6"
   >
     <!--
       Vạch màu nhận diện chạy ngang đỉnh topbar: cho thanh khung một bản sắc
@@ -120,22 +131,36 @@ async function handleLogout() {
       class="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-primary-500 via-primary-400 to-sky-400 dark:from-primary-400 dark:via-primary-300 dark:to-sky-300"
     />
     <button
-      class="icon-btn lg:hidden"
-      aria-label="Open navigation"
+      id="mobile-navigation-button"
+      type="button"
+      class="icon-btn !size-11 lg:hidden"
+      :aria-label="t('workspace_ui.open_navigation')"
+      :aria-expanded="mobileSidebarOpen"
+      aria-controls="drive-sidebar"
       @click="emit('toggleMobileSidebar')"
     >
       <Menu :size="20" />
     </button>
 
-    <div class="hidden min-w-0 items-center gap-2 sm:flex">
-      <span class="text-[10px] font-extrabold uppercase tracking-[0.22em] text-slate-400 dark:text-slate-500">
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+      <RouterLink
+        v-if="isToolDetail"
+        :to="{name:'tools-hub'}"
+        :title="t('tools_hub.all_tools')"
+        :aria-label="t('tools_hub.all_tools')"
+        class="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg px-2 text-slate-500 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary-500 dark:text-slate-300 dark:hover:bg-slate-700"
+      >
+        <Wrench :size="17" aria-hidden="true" />
+        <span class="hidden text-xs font-semibold md:inline">{{ t('tools_hub.title') }}</span>
+      </RouterLink>
+      <span v-else class="hidden text-[10px] sm:inline font-extrabold uppercase tracking-[0.22em] text-slate-400 dark:text-slate-500">
         Drive OS
       </span>
-      <ChevronRight :size="13" class="text-slate-300 dark:text-slate-600" />
+      <ChevronRight :size="13" class="hidden shrink-0 text-slate-300 sm:block dark:text-slate-600" />
       <span class="truncate text-sm font-extrabold text-slate-800 dark:text-white">{{ pageTitle }}</span>
     </div>
 
-    <div class="ml-auto flex items-center gap-1 sm:gap-1.5">
+    <div class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
       <!-- Realtime status -->
       <div
         class="hidden items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-extrabold sm:flex"
@@ -161,8 +186,9 @@ async function handleLogout() {
       <!-- Theme -->
       <div class="relative">
         <button
-          class="icon-btn"
+          class="icon-btn !size-11"
           :title="`${t('appearance')}: ${themeLabel}`"
+          :aria-label="`${t('appearance')}: ${themeLabel}`"
           @click="openMenu = openMenu === 'theme' ? null : 'theme'"
         >
           <component :is="themeIcon" :size="18" />
@@ -194,7 +220,8 @@ async function handleLogout() {
       <!-- Language -->
       <div class="relative">
         <button
-          class="flex h-9 items-center gap-1.5 rounded-xl px-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+          class="flex min-h-11 items-center gap-1 rounded-xl px-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+          :aria-label="t('workspace_ui.language')"
           @click="openMenu = openMenu === 'lang' ? null : 'lang'"
         >
           <Globe2 :size="17" />
@@ -227,8 +254,8 @@ async function handleLogout() {
       <!-- Account -->
       <div class="relative">
         <button
-          class="flex items-center gap-2 rounded-xl p-1 pr-1.5 transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
-          aria-label="Account menu"
+          class="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl p-1 pr-1.5 transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+          :aria-label="t('workspace_ui.account_menu')"
           @click="openMenu = openMenu === 'user' ? null : 'user'"
         >
           <span

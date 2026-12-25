@@ -1,81 +1,37 @@
 package api
 
 import (
-	"context"
 	"net/http"
-	"os"
-	"path/filepath"
-	"telecloud/database"
 	"telecloud/tgclient"
 
 	"github.com/gin-gonic/gin"
 )
 
+func backupAdmin(c *gin.Context) bool {
+	c.Header("Cache-Control", "private, no-store")
+	if !c.GetBool("is_admin") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return false
+	}
+	return true
+}
+
 func (h *Handler) handleGetBackupStatus(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if !backupAdmin(c) {
 		return
 	}
-
-	info := tgclient.GetBackupInfo()
-	c.JSON(http.StatusOK, info)
+	c.JSON(http.StatusOK, tgclient.GetBackupInfo())
 }
 
-func (h *Handler) handlePostBackup(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+func backupUnavailable(c *gin.Context) {
+	if !backupAdmin(c) {
 		return
 	}
-
-	go tgclient.PerformBackup(context.Background(), h.cfg)
-
-	c.JSON(http.StatusOK, gin.H{"status": "started"})
+	// Do not parse untrusted multipart or stream a body to disk. Reject before
+	// any backup/restore admission, legacy state change, or restart.
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": tgclient.BackupSafetyStatus})
 }
 
-func (h *Handler) handlePostBackupToggle(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
-
-	enabled := c.PostForm("enabled")
-	if enabled == "true" {
-		database.SetSetting("backup_enabled", "true")
-	} else {
-		database.SetSetting("backup_enabled", "false")
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
-}
-
-func (h *Handler) handlePostRestore(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
-
-	file, err := c.FormFile("backup_file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing backup_file"})
-		return
-	}
-
-	// Create temp path to save the uploaded file
-	tempFile := filepath.Join(h.cfg.TempDir, "uploaded_backup_"+filepath.Base(file.Filename))
-	if err := c.SaveUploadedFile(file, tempFile); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save uploaded file"})
-		return
-	}
-	defer os.Remove(tempFile)
-
-	// Call PerformRestore
-	if err := tgclient.PerformRestore(h.cfg, tempFile); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	// Successful restore! Return status and trigger restart
-	c.JSON(http.StatusOK, gin.H{"status": "success", "message": "database_restored"})
-
-	// Restart app to load the new database
-	go h.restartApp()
-}
+func (h *Handler) handlePostBackup(c *gin.Context)       { backupUnavailable(c) }
+func (h *Handler) handlePostBackupToggle(c *gin.Context) { backupUnavailable(c) }
+func (h *Handler) handlePostRestore(c *gin.Context)      { backupUnavailable(c) }

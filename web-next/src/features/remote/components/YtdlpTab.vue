@@ -132,7 +132,7 @@ function formatDuration(sec: number): string {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-4">
+  <div class="w-full min-w-0 space-y-4">
     <div
       v-if="!ytdlpEnabled"
       class="rounded-lg bg-amber-50 p-4 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -148,7 +148,7 @@ function formatDuration(sec: number): string {
             {{ t('remote.cookies') }}:
             {{ hasCookies ? t('remote.cookies_set') : t('remote.cookies_none') }}
           </span>
-          <div class="flex gap-2">
+          <div class="flex min-w-0 flex-wrap gap-2">
             <label
               class="cursor-pointer rounded px-2 py-1 text-xs text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20"
             >
@@ -169,10 +169,10 @@ function formatDuration(sec: number): string {
 
       <div>
         <label class="mb-1 block text-sm font-medium">{{ t('remote.video_url') }}</label>
-        <div class="flex gap-2">
+        <div class="flex min-w-0 flex-wrap gap-2">
           <input
             v-model="ytdlpUrl"
-            class="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
+            class="min-h-11 min-w-0 flex-[1_1_12rem] rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
             placeholder="https://youtube.com/watch?v=..."
             @keydown.enter="fetchFormats"
           />
@@ -196,7 +196,7 @@ function formatDuration(sec: number): string {
       <!-- Video info + format picker -->
       <div v-if="ytdlpInfo" class="space-y-3">
         <div class="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
-          <div class="flex gap-4">
+          <div class="flex flex-wrap gap-4">
             <img
               v-if="ytdlpInfo.thumbnail"
               :src="ytdlpInfo.thumbnail"
@@ -212,7 +212,7 @@ function formatDuration(sec: number): string {
         </div>
 
         <!-- Download type -->
-        <div class="flex gap-2">
+        <div class="flex min-w-0 flex-wrap gap-2">
           <button
             class="rounded-lg px-3 py-1.5 text-sm font-medium"
             :class="

@@ -2,31 +2,71 @@ package tgclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 	"telecloud/config"
-	"telecloud/database"
 )
 
 var (
 	ActiveWebAuth *WebAuth
 	authMu        sync.Mutex
-	LastAuthError error
 )
 
-func stopActiveAuth() {
+// Replace under authMu, cancel the old state without re-entering authMu.
+func replaceActiveAuthLocked() *WebAuth {
 	if ActiveWebAuth != nil {
-		log.Println("Web Auth: Stopping previous active authentication...")
-		ActiveWebAuth.Cancel(fmt.Errorf("SESSION_REPLACED"))
+		ActiveWebAuth.markCancelled(fmt.Errorf("SESSION_REPLACED"))
 	}
+	w := NewWebAuth()
+	ActiveWebAuth = w
+	return w
 }
 
+func initWebAuthClient(w *WebAuth, cfg *config.Config) (*telegram.Client, context.Context, tg.UpdateDispatcher, error) {
+	authMu.Lock()
+	defer authMu.Unlock()
+	if ActiveWebAuth != w || w.ctx.Err() != nil {
+		return nil, nil, tg.UpdateDispatcher{}, context.Canceled
+	}
+	if err := InitClient(cfg, false); err != nil {
+		return nil, nil, tg.UpdateDispatcher{}, err
+	}
+	return Client, tgCtx, Dispatcher, nil
+}
+
+// Only stable error classes are shown or logged. Raw network/Telegram errors
+// can contain credentials/token/phone details and must stay private.
+func SetupAuthErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.ToUpper(err.Error())
+	for _, code := range []string{"API_ID_INVALID", "API_HASH_INVALID", "API_ID_PUBLISHED_FLOOD", "FLOOD_WAIT", "PHONE_CODE_INVALID", "PASSWORD_HASH_INVALID", "USER_CANCELLED", "SESSION_REPLACED", "QR_TIMEOUT"} {
+		if strings.Contains(s, code) {
+			return code
+		}
+	}
+	var ne net.Error
+	if errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded) {
+		return "NETWORK_UNAVAILABLE"
+	}
+	for _, v := range []string{"DIAL TCP", "NETWORK IS UNREACHABLE", "NO ROUTE TO HOST", "CONNECTION REFUSED", "I/O TIMEOUT", "DEADLINE EXCEEDED", "TEMPORARY FAILURE", "CONNECTION RESET", "EOF"} {
+		if strings.Contains(s, v) {
+			return "NETWORK_UNAVAILABLE"
+		}
+	}
+	return "AUTH_FAILED"
+}
 func GetActiveWebAuth() *WebAuth {
 	authMu.Lock()
 	defer authMu.Unlock()
@@ -35,28 +75,26 @@ func GetActiveWebAuth() *WebAuth {
 
 func StartWebAuth(cfg *config.Config) error {
 	authMu.Lock()
-	LastAuthError = nil
-	stopActiveAuth()
-	wa := NewWebAuth()
-	ActiveWebAuth = wa
+	wa := replaceActiveAuthLocked()
 	authMu.Unlock()
 
 	go func(w *WebAuth) {
 		log.Println("Web Auth: Initializing Telegram client...")
 
-		if err := InitClient(cfg, false); err != nil {
-			log.Printf("Web Auth: InitClient failed: %v", err)
+		client, runCtx, _, err := initWebAuthClient(w, cfg)
+		if err != nil {
+			log.Printf("Web Auth: InitClient failed (%s)", SetupAuthErrorCode(err))
 			w.Cancel(err)
 			return
 		}
 
 		log.Println("Web Auth: Client initialized, starting Run...")
-		err := Client.Run(tgCtx, func(ctx context.Context) error {
+		err = client.Run(runCtx, func(ctx context.Context) error {
 			log.Println("Web Auth: Client connected, starting IfNecessary loop...")
 			for {
 				flow := auth.NewFlow(w, auth.SendCodeOptions{})
 				w.SetState("verifying")
-				err := Client.Auth().IfNecessary(ctx, flow)
+				err := client.Auth().IfNecessary(ctx, flow)
 				if err == nil {
 					break
 				}
@@ -85,7 +123,7 @@ func StartWebAuth(cfg *config.Config) error {
 		})
 
 		if err != nil && err != context.Canceled {
-			log.Printf("Web Auth: Client.Run exited with error: %v", err)
+			log.Printf("Web Auth: Client.Run exited (%s)", SetupAuthErrorCode(err))
 			w.Cancel(err)
 		} else {
 			log.Println("Web Auth: Connection closed.")
@@ -96,10 +134,7 @@ func StartWebAuth(cfg *config.Config) error {
 
 func StartQRAuth(cfg *config.Config) error {
 	authMu.Lock()
-	LastAuthError = nil
-	stopActiveAuth()
-	wa := NewWebAuth()
-	ActiveWebAuth = wa
+	wa := replaceActiveAuthLocked()
 
 	// If the userbot session is already authorized (e.g. the wizard was reloaded
 	// after a successful login), do NOT tear it down with InitClient: that wipes
@@ -115,23 +150,25 @@ func StartQRAuth(cfg *config.Config) error {
 
 	wa.SetState("qr")
 	authMu.Unlock()
+	wa.scheduleQRDeadline(45 * time.Second)
 
 	go func(w *WebAuth) {
 		log.Println("QR Auth: Initializing Telegram client...")
-		if err := InitClient(cfg, false); err != nil {
-			log.Printf("QR Auth: InitClient failed: %v", err)
+		client, runCtx, dispatcher, err := initWebAuthClient(w, cfg)
+		if err != nil {
+			log.Printf("QR Auth: InitClient failed (%s)", SetupAuthErrorCode(err))
 			w.Cancel(err)
 			return
 		}
 
 		log.Println("QR Auth: Client initialized, starting Run...")
-		err := Client.Run(tgCtx, func(ctx context.Context) error {
+		err = client.Run(runCtx, func(ctx context.Context) error {
 			log.Println("QR Auth: Client connected, starting QR flow...")
 
-			loggedIn := qrlogin.OnLoginToken(Dispatcher)
+			loggedIn := qrlogin.OnLoginToken(dispatcher)
 
-			_, err := Client.QR().Auth(ctx, loggedIn, func(ctx context.Context, token qrlogin.Token) error {
-				log.Printf("QR Auth: New token generated: %s", token.URL())
+			_, err := client.QR().Auth(ctx, loggedIn, func(ctx context.Context, token qrlogin.Token) error {
+				log.Println("QR Auth: New token generated")
 				w.SetQRURL(token.URL())
 				w.SetState("qr_ready")
 				return nil
@@ -149,12 +186,12 @@ func StartQRAuth(cfg *config.Config) error {
 						w.SetState("password")
 						pwd, err := w.Password(ctx)
 						if err != nil {
-							log.Printf("QR Auth: Failed to get password from user: %v", err)
+							log.Printf("QR Auth: Failed to get password (%s)", SetupAuthErrorCode(err))
 							return err
 						}
 						w.SetState("verifying")
 						log.Println("QR Auth: Password received, submitting to Telegram...")
-						_, err = Client.Auth().Password(ctx, pwd)
+						_, err = client.Auth().Password(ctx, pwd)
 						if err == nil {
 							log.Println("QR Auth: 2FA password accepted!")
 							break
@@ -168,7 +205,7 @@ func StartQRAuth(cfg *config.Config) error {
 							w.SetState("password_error")
 							continue
 						}
-						log.Printf("QR Auth: 2FA password submission failed with unexpected error: %v", err)
+						log.Printf("QR Auth: 2FA submission failed (%s)", SetupAuthErrorCode(err))
 						return err
 					}
 				} else {
@@ -183,7 +220,7 @@ func StartQRAuth(cfg *config.Config) error {
 		})
 
 		if err != nil && err != context.Canceled {
-			log.Printf("QR Auth: Client.Run exited with error: %v", err)
+			log.Printf("QR Auth: Client.Run exited (%s)", SetupAuthErrorCode(err))
 			w.Cancel(err)
 		} else {
 			log.Println("QR Auth: Connection closed.")
@@ -200,6 +237,7 @@ type WebAuth struct {
 	mu           sync.RWMutex
 	State        string
 	QRURL        string
+	QRVersion    uint64
 	LastErr      error
 	TransientErr string
 	ctx          context.Context
@@ -224,7 +262,7 @@ func (w *WebAuth) Phone(ctx context.Context) (string, error) {
 	w.SetState("phone")
 	select {
 	case p := <-w.phoneChan:
-		log.Printf("Web Auth: Received phone: %s", p)
+		log.Println("Web Auth: Received phone number")
 		return p, nil
 	case err := <-w.errChan:
 		return "", err
@@ -276,7 +314,9 @@ func (w *WebAuth) Code(ctx context.Context, sentCode *tg.AuthSentCode) (string, 
 func (w *WebAuth) SetState(state string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.State = state
+	if w.LastErr == nil {
+		w.State = state
+	}
 }
 
 func (w *WebAuth) GetState() string {
@@ -288,7 +328,10 @@ func (w *WebAuth) GetState() string {
 func (w *WebAuth) SetQRURL(url string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.QRURL = url
+	if w.LastErr == nil && w.QRURL != url {
+		w.QRURL = url
+		w.QRVersion++
+	}
 }
 
 func (w *WebAuth) GetQRURL() string {
@@ -339,28 +382,71 @@ func (w *WebAuth) SubmitPassword(password string) {
 	w.passwordChan <- password
 }
 
-func (w *WebAuth) Cancel(err error) {
-	log.Printf("Web Auth: Cancelling flow due to error: %v", err)
-
-	errStr := err.Error()
-	if strings.Contains(errStr, "API_ID_INVALID") || strings.Contains(errStr, "API_HASH_INVALID") {
-		log.Println("Web Auth: Invalid API credentials detected, clearing from database...")
-		database.DeleteSetting("api_id")
-		database.DeleteSetting("api_hash")
+// Snapshot avoids sharing raw QR URL or raw error with status API.
+func (w *WebAuth) StatusSnapshot() (state string, version uint64, errorCode string, transient string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.QRURL != "" && w.LastErr == nil {
+		version = w.QRVersion
 	}
-
-	authMu.Lock()
-	LastAuthError = err
-	authMu.Unlock()
+	transient = w.TransientErr
+	w.TransientErr = ""
+	return w.State, version, SetupAuthErrorCode(w.LastErr), transient
+}
+func (w *WebAuth) markCancelled(err error) bool {
+	w.mu.Lock()
+	if w.LastErr != nil {
+		w.mu.Unlock()
+		return false
+	}
+	w.LastErr = err
+	w.State = "error"
+	w.QRURL = ""
+	w.mu.Unlock()
 	w.cancel()
 	select {
 	case w.errChan <- err:
 	default:
 	}
+	return true
+}
+func (w *WebAuth) Cancel(err error) {
 	authMu.Lock()
-	if ActiveWebAuth == w {
-		ActiveWebAuth = nil
+	defer authMu.Unlock()
+	if !w.markCancelled(err) {
+		return
 	}
-	authMu.Unlock()
-	StopClient()
+	log.Printf("Web Auth: flow ended (%s)", SetupAuthErrorCode(err))
+	// Stale worker errors must never stop a replacement authentication.
+	if ActiveWebAuth == w && !IsSystemReady() {
+		StopClient()
+	}
+}
+func (w *WebAuth) scheduleQRDeadline(duration time.Duration) {
+	time.AfterFunc(duration, func() {
+		authMu.Lock()
+		defer authMu.Unlock()
+		if ActiveWebAuth != w {
+			return
+		}
+		w.mu.Lock()
+		if w.State != "qr" || w.QRURL != "" || w.LastErr != nil {
+			w.mu.Unlock()
+			return
+		}
+		err := fmt.Errorf("QR_TIMEOUT")
+		w.LastErr = err
+		w.State = "error"
+		w.QRURL = ""
+		w.mu.Unlock()
+		w.cancel()
+		select {
+		case w.errChan <- err:
+		default:
+		}
+		log.Println("QR Auth: token generation timed out")
+		if !IsSystemReady() {
+			StopClient()
+		}
+	})
 }

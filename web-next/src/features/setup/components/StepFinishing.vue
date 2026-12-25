@@ -4,9 +4,10 @@
  * `done` được truyền từ wizard để tránh tạo state machine thứ hai.
  */
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, CheckCircle2, Loader2 } from '@lucide/vue'
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2 } from '@lucide/vue'
 
-defineProps<{ done: boolean }>()
+defineProps<{ done: boolean; failure: '' | 'restart' | 'timeout' }>()
+const emit = defineEmits<{ retry: [] }>()
 
 const { t } = useI18n()
 
@@ -28,6 +29,16 @@ function enter() {
       <button class="btn-primary mt-2" @click="enter">
         {{ t('setup.done_enter') }}
         <ArrowRight :size="16" />
+      </button>
+    </template>
+    <template v-else-if="failure">
+      <AlertCircle :size="42" class="text-amber-600 dark:text-amber-300" aria-hidden="true" />
+      <h2 class="text-lg font-bold">{{ t('setup.finishing_failed_title') }}</h2>
+      <p class="max-w-sm text-sm text-slate-600 dark:text-slate-300" role="alert">
+        {{ t(failure === 'restart' ? 'setup.finishing_restart_failed' : 'setup.finishing_timeout') }}
+      </p>
+      <button type="button" class="btn-primary min-h-11" @click="emit('retry')">
+        {{ t(failure === 'restart' ? 'retry' : 'setup.finishing_recheck') }}
       </button>
     </template>
     <template v-else>

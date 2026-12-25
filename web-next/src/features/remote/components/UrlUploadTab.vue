@@ -47,13 +47,13 @@ async function startUrlUpload() {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-4">
+  <div class="w-full min-w-0 space-y-4">
     <div>
       <label class="mb-1 block text-sm font-medium">{{ t('remote.enter_url') }}</label>
-      <div class="flex gap-2">
+      <div class="flex min-w-0 flex-wrap gap-2">
         <input
           v-model="urlInput"
-          class="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
+          class="min-h-11 min-w-0 flex-[1_1_12rem] rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
           placeholder="https://example.com/file.zip"
           @keydown.enter="checkUrl"
         />

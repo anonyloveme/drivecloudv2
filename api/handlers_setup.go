@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -22,13 +21,12 @@ func (h *Handler) handleGetSetup(c *gin.Context) {
 	setCSRFCookie(c)
 
 	dbAPIID := database.GetSetting("api_id")
-	dbAPIHash := database.GetSetting("api_hash")
 
 	apiIDShow := ""
 	apiHashShow := ""
 	if dbAPIID != "" {
 		apiIDShow = dbAPIID
-		apiHashShow = dbAPIHash
+
 	}
 
 	c.HTML(http.StatusOK, "setup.html", gin.H{
@@ -144,26 +142,31 @@ func (h *Handler) handleSetupTGQR(c *gin.Context) {
 
 func (h *Handler) handleSetupTGQRImage(c *gin.Context) {
 	wa := tgclient.GetActiveWebAuth()
-	if wa == nil || wa.GetQRURL() == "" {
+	if wa == nil {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 
-	code, err := qr.Encode(wa.GetQRURL(), qr.M)
+	url := wa.GetQRURL()
+	if url == "" {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	code, err := qr.Encode(url, qr.M)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "QR generation failed"})
 		return
 	}
 
 	c.Header("Content-Type", "image/png")
-	c.Header("Cache-Control", "no-cache")
+	c.Header("Cache-Control", "no-store")
 	c.Writer.Write(code.PNG())
 }
 
 func (h *Handler) handleSetupTGCode(c *gin.Context) {
 	code := c.PostForm("code")
 	wa := tgclient.GetActiveWebAuth()
-	if wa != nil {
+	if wa != nil && (wa.GetState() == "code" || wa.GetState() == "code_error") {
 		wa.SubmitCode(code)
 		c.JSON(http.StatusOK, gin.H{"status": "success"})
 	} else {
@@ -174,7 +177,7 @@ func (h *Handler) handleSetupTGCode(c *gin.Context) {
 func (h *Handler) handleSetupTGPassword(c *gin.Context) {
 	password := c.PostForm("password")
 	wa := tgclient.GetActiveWebAuth()
-	if wa != nil {
+	if wa != nil && (wa.GetState() == "password" || wa.GetState() == "password_error") {
 		wa.SubmitPassword(password)
 		c.JSON(http.StatusOK, gin.H{"status": "success"})
 	} else {
@@ -198,7 +201,7 @@ func (h *Handler) handleSetupTGTestLogGroup(c *gin.Context) {
 	}
 
 	database.SetSetting("log_group_id", logGroupID)
-	h.cfg.LogGroupID = logGroupID
+	tgclient.SetStorageLogGroup(h.cfg, logGroupID)
 
 	tgclient.SkipBotPool = true
 	if err := tgclient.VerifyLogGroup(c.Request.Context(), h.cfg); err != nil {
@@ -243,45 +246,16 @@ func (h *Handler) handleSystemStatus(c *gin.Context) {
 
 func (h *Handler) handleSetupTGStatus(c *gin.Context) {
 	wa := tgclient.GetActiveWebAuth()
-	if !tgclient.IsAuthorized() && tgclient.LastAuthError != nil {
-		errStr := tgclient.LastAuthError.Error()
-		authState := "none"
-		if wa != nil {
-			authState = wa.GetState()
-		}
-		c.JSON(http.StatusOK, gin.H{"authorized": false, "authState": authState, "error": errStr})
-		return
-	}
-
-	if tgclient.Client == nil && wa == nil {
-		c.JSON(http.StatusOK, gin.H{"authorized": false, "authState": "none"})
-		return
-	}
-
-	authState := "none"
 	if wa != nil {
-		authState = wa.GetState()
-		transErr := wa.GetTransientErr()
-		if transErr != "" {
-			wa.SetTransientErr("")
+		state, version, errCode, transient := wa.StatusSnapshot()
+		marker := ""
+		if version > 0 {
+			marker = strconv.FormatUint(version, 10)
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"authorized":      authState == "success",
-			"authState":       authState,
-			"qr_url":          wa.GetQRURL(),
-			"transient_error": transErr,
-		})
+		c.JSON(200, gin.H{"authorized": state == "success", "authState": state, "qr_url": marker, "transient_error": transient, "error": errCode})
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	status, err := tgclient.GetAuthStatus(ctx)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"authorized": false, "error": err.Error(), "authState": authState})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"authorized": status.Authorized, "authState": authState})
+	c.JSON(200, gin.H{"authorized": tgclient.IsAuthorized(), "authState": "none"})
 }
 
 type VerifyBotsRequest struct {

@@ -37,7 +37,7 @@ function save() {
     <h3 class="mb-4 text-lg font-semibold">{{ t('bot_user_settings_title') }}</h3>
     <p class="mb-4 text-sm text-slate-500">{{ t('bot_user_settings_desc') }}</p>
 
-    <div class="max-w-md space-y-4">
+    <div class="w-full max-w-3xl space-y-4">
       <div>
         <label class="mb-1 block text-sm font-medium">{{ t('bot_user_telegram_id_label') }}</label>
         <input

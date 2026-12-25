@@ -18,7 +18,7 @@ import PageHero from '@/shared/components/PageHero.vue'
 import FileIcon from '@/shared/components/FileIcon.vue'
 import type { FileItem } from '@/shared/types'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { files, isLoading, error, refetch } = useTrashQuery()
 
 const restoreMut = useRestoreFile()
@@ -91,7 +91,7 @@ function formatBytes(bytes: number): string {
 
 function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—'
-  return new Date(dateStr).toLocaleDateString(undefined, {
+  return new Date(dateStr).toLocaleDateString(locale.value, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -100,7 +100,7 @@ function formatDate(dateStr: string | null | undefined): string {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div class="flex h-full min-w-0 w-full flex-col overflow-hidden">
     <!-- Header -->
     <div class="shrink-0 px-4 pt-4 md:px-6 md:pt-6">
       <PageHero
@@ -179,14 +179,13 @@ function formatDate(dateStr: string | null | undefined): string {
     >
       <!-- Header row -->
       <div
-        class="mb-1 grid items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700"
-        style="grid-template-columns: 28px 1fr 100px 120px 140px 80px"
+        class="workspace-trash-row-title mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 xl:grid dark:border-slate-700"
       >
         <span></span>
         <span>{{ t('files.name') }}</span>
         <span>{{ t('files.size') }}</span>
-        <span class="hidden sm:block">{{ t('files.type') }}</span>
-        <span class="hidden md:block">{{ t('deleted_at') }}</span>
+        <span>{{ t('files.type') }}</span>
+        <span>{{ t('deleted_at') }}</span>
         <span></span>
       </div>
 
@@ -203,8 +202,7 @@ function formatDate(dateStr: string | null | undefined): string {
       <div
         v-for="file in files"
         :key="file.id"
-        class="group grid cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 transition-colors"
-        style="grid-template-columns: 28px 1fr 100px 120px 140px 80px"
+        class="workspace-trash-row group grid min-w-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 transition-colors"
         :class="
           selection.isSelected(file.id)
             ? 'bg-primary-50 dark:bg-primary-900/20'
@@ -223,38 +221,30 @@ function formatDate(dateStr: string | null | undefined): string {
         </div>
 
         <!-- Name -->
-        <span class="truncate text-sm font-medium">{{ file.filename }}</span>
+        <span class="min-w-0 break-words text-sm font-medium [overflow-wrap:anywhere]">{{ file.filename }}</span>
 
-        <!-- Size -->
-        <span class="text-sm text-slate-500">
-          {{ file.is_folder ? '—' : formatBytes(file.size) }}
-        </span>
-
-        <!-- Type -->
-        <span class="hidden truncate text-sm text-slate-500 sm:block">
-          {{ file.is_folder ? t('files.folder') : (file.mime_type ?? '—') }}
-        </span>
-
-        <!-- Deleted at -->
-        <span class="hidden text-sm text-slate-500 md:block">
-          {{ formatDate(file.deleted_at) }}
-        </span>
+        <!-- Metadata wraps across the second mobile row, and becomes table columns on wide screens. -->
+        <div class="col-start-2 col-span-2 row-start-2 flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500 xl:contents">
+          <span class="xl:text-sm">{{ file.is_folder ? '-' : formatBytes(file.size) }}</span>
+          <span class="min-w-0 break-words [overflow-wrap:anywhere] xl:text-sm">{{ file.is_folder ? t('files.folder') : (file.mime_type ?? '-') }}</span>
+          <span class="xl:text-sm">{{ formatDate(file.deleted_at) }}</span>
+        </div>
 
         <!-- Actions. Reveal on hover for pointer devices, but always visible on
              touch/tablet: there is no hover to trigger it otherwise. -->
         <div
-          class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-lg:opacity-100"
+          class="col-start-3 row-start-1 flex items-center gap-1 xl:col-auto xl:row-auto"
         >
           <button
-            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 max-sm:p-2 dark:hover:bg-slate-700"
-            :title="t('restore')"
+            class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+            :title="t('restore')" :aria-label="t('restore')"
             @click.stop="handleRestore(file)"
           >
             <RotateCcw :size="16" />
           </button>
           <button
-            class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 max-sm:p-2 dark:hover:bg-slate-700"
-            :title="t('delete_permanently')"
+            class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+            :title="t('delete_permanently')" :aria-label="t('delete_permanently')"
             @click.stop="handlePermanentDeleteSingle(file)"
           >
             <Trash :size="16" />

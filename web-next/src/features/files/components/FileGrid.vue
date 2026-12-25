@@ -57,7 +57,7 @@ function formatBytes(bytes: number): string {
 
 <template>
   <!-- Loading skeleton -->
-  <div v-if="isLoading" class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+  <div v-if="isLoading" class="workspace-file-grid min-w-0">
     <div
       v-for="n in 10"
       :key="n"
@@ -66,7 +66,7 @@ function formatBytes(bytes: number): string {
   </div>
 
   <!-- Grid -->
-  <div v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+  <div v-else class="workspace-file-grid min-w-0">
     <div
       v-for="file in files"
       :key="file.id"
@@ -82,7 +82,7 @@ function formatBytes(bytes: number): string {
     >
       <!-- Checkbox chọn: luôn hiện để biết đã chọn gì (giống v1) -->
       <label
-        class="absolute left-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-white/90 shadow-sm backdrop-blur max-sm:h-9 max-sm:w-9 dark:bg-slate-800/90"
+        class="absolute left-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-white/90 shadow-sm backdrop-blur max-sm:h-11 max-sm:w-11 dark:bg-slate-800/90"
         @click.stop
         @dblclick.stop
       >
@@ -138,9 +138,9 @@ function formatBytes(bytes: number): string {
       </div>
 
       <!-- Meta: click vào TÊN cũng MỞ -->
-      <div class="flex items-start gap-2 px-3 pb-3 pt-2.5" @click="onThumbClick(file, $event)">
+      <button type="button" :aria-label="file.filename" class="flex min-h-11 w-full text-start items-start gap-2 px-3 pb-3 pt-2.5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500" @click.stop="onThumbClick(file, $event)">
         <div class="min-w-0 flex-1">
-          <p class="text-[13px] font-bold text-slate-800 line-clamp-2 dark:text-slate-100">
+          <p class="break-words text-[13px] font-bold text-slate-800 line-clamp-2 [overflow-wrap:anywhere] dark:text-slate-100">
             {{ file.filename }}
           </p>
           <p class="mt-0.5 text-[11px] font-bold text-slate-400">
@@ -148,7 +148,7 @@ function formatBytes(bytes: number): string {
           </p>
         </div>
         <Share2 v-if="file.share_token" :size="12" class="mt-0.5 shrink-0 text-primary-400" />
-      </div>
+      </button>
     </div>
   </div>
 </template>

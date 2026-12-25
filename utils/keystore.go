@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -32,77 +33,133 @@ var (
 	masterKeyErr  error
 )
 
-// LoadMasterKey reads the TELECLOUD_MASTER_KEY env var and caches the decoded bytes.
-// If the env var is not set, it attempts to load a cached key from a master.key file
-// in the same directory as the database, or in the /app/data directory, or in the
-// data/ directory, or in the current directory. If no key file exists, it generates
-// a secure 32-byte key, saves it to the persistent file, and returns it.
-func LoadMasterKey() ([]byte, error) {
+// LoadMasterKey loads the persistent key. Only a genuinely absent key file
+// with no existing-database guard may be created; an invalid existing key
+// is never replaced. Main startup calls LoadExistingMasterKey for existing DBs.
+func LoadMasterKey() ([]byte, error) { return loadMasterKey(true) }
+
+// LoadExistingMasterKey prohibits key generation, including a missing file.
+// If both a persistent file and env override exist, both must decode to the
+// same bytes. The caller must then authenticate existing encrypted records.
+func LoadExistingMasterKey() ([]byte, error) { return loadMasterKey(false) }
+
+func loadMasterKey(allowNew bool) ([]byte, error) {
 	masterKeyOnce.Do(func() {
-		raw := strings.TrimSpace(os.Getenv(masterKeyEnv))
-		if raw == "" {
-			// No env variable set. Determine the best location for a persistent key file.
-			keyFile := ""
-			if _, err := os.Stat("/app/data"); err == nil {
-				keyFile = "/app/data/master.key"
-			} else if _, err := os.Stat("data"); err == nil {
-				keyFile = filepath.Join("data", "master.key")
-			} else {
-				dbPath := strings.TrimSpace(os.Getenv("DATABASE_PATH"))
-				if dbPath != "" {
-					keyFile = filepath.Join(filepath.Dir(dbPath), "master.key")
-				} else {
-					keyFile = filepath.Join("data", "master.key")
-				}
-			}
-
-			// Try to read key from the file
-			if data, err := os.ReadFile(keyFile); err == nil {
-				keyStr := strings.TrimSpace(string(data))
-				if key, err := decodeKey(keyStr); err == nil {
-					masterKey = key
-					return
-				}
-			}
-
-			// File does not exist or is invalid. Generate a secure 32-byte key!
-			newKeyBytes := make([]byte, keyByteLen)
-			if _, err := io.ReadFull(rand.Reader, newKeyBytes); err != nil {
-				masterKeyErr = fmt.Errorf("failed to generate secure master key: %w", err)
-				return
-			}
-
-			// Encode as 64-char hex
-			newKeyHex := hex.EncodeToString(newKeyBytes)
-
-			// Ensure target directory exists before writing
-			if err := os.MkdirAll(filepath.Dir(keyFile), 0755); err != nil {
-				masterKeyErr = fmt.Errorf("failed to create directory for master key file: %w", err)
-				return
-			}
-
-			// Save to file with restrictive permissions (0600)
-			if err := os.WriteFile(keyFile, []byte(newKeyHex), 0600); err != nil {
-				masterKeyErr = fmt.Errorf("failed to save generated master key to %s: %w", keyFile, err)
-				return
-			}
-
-			log.Printf("[MasterKey] Auto-generated secure master key and saved to %s", keyFile)
-			masterKey = newKeyBytes
-			return
-		}
-
-		key, err := decodeKey(raw)
+		keyFile, err := masterKeyPath()
 		if err != nil {
-			masterKeyErr = fmt.Errorf("%s is invalid: %w", masterKeyEnv, err)
+			masterKeyErr = err
 			return
 		}
-		masterKey = key
+		masterKey, masterKeyErr = loadPersistentKey(keyFile, strings.TrimSpace(os.Getenv(masterKeyEnv)), allowNew)
 	})
 	if masterKeyErr != nil {
 		return nil, masterKeyErr
 	}
 	return masterKey, nil
+}
+
+// Keep the existing application's path precedence for deployed V1/V2.
+func masterKeyPath() (string, error) {
+	for _, dir := range []string{"/app/data", "data"} {
+		if fi, err := os.Stat(dir); err == nil {
+			if !fi.IsDir() {
+				return "", errors.New("master key directory invalid")
+			}
+			return filepath.Join(dir, "master.key"), nil
+		} else if !os.IsNotExist(err) {
+			return "", errors.New("master key directory inaccessible")
+		}
+	}
+	dbPath := strings.TrimSpace(os.Getenv("DATABASE_PATH"))
+	if dbPath != "" {
+		return filepath.Join(filepath.Dir(dbPath), "master.key"), nil
+	}
+	return filepath.Join("data", "master.key"), nil
+}
+
+func readPersistentKey(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > 4096 {
+		return nil, errors.New("existing master key is invalid or inaccessible")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("existing master key is unreadable")
+	}
+	defer func() {
+		for i := range data {
+			data[i] = 0
+		}
+	}()
+	k, err := decodeKey(strings.TrimSpace(string(data)))
+	if err != nil {
+		return nil, errors.New("existing master key has invalid format")
+	}
+	return k, nil
+}
+
+func loadPersistentKey(path, override string, allowNew bool) ([]byte, error) {
+	if override != "" {
+		key, err := decodeKey(override)
+		if err != nil {
+			return nil, errors.New("configured master key has invalid format")
+		}
+		// Even on a fresh DB, do not create an installation whose key override
+		// conflicts with a persistent key and fails on the next restart.
+		{
+			disk, derr := readPersistentKey(path)
+			if derr == nil {
+				equal := subtle.ConstantTimeCompare(key, disk) == 1
+				for i := range disk {
+					disk[i] = 0
+				}
+				if !equal {
+					for i := range key {
+						key[i] = 0
+					}
+					return nil, errors.New("configured and persistent master keys differ")
+				}
+			} else if !os.IsNotExist(derr) {
+				return nil, errors.New("persistent master key cannot be verified")
+			}
+		}
+		return key, nil
+	}
+	k, err := readPersistentKey(path)
+	if err == nil {
+		return k, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if !allowNew {
+		return nil, errors.New("existing database requires its original master key")
+	}
+	// Exclusive creation avoids truncating a key if a concurrent process won.
+	k = make([]byte, keyByteLen)
+	if _, err = io.ReadFull(rand.Reader, k); err != nil {
+		return nil, errors.New("master key generation failed")
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, errors.New("master key directory creation failed")
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, errors.New("master key exclusive creation failed")
+	}
+	_, werr := f.WriteString(hex.EncodeToString(k))
+	if werr == nil {
+		werr = f.Sync()
+	}
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		return nil, errors.New("master key creation incomplete; manual review required")
+	}
+	log.Println("[MasterKey] Created a new key for a fresh installation")
+	return k, nil
 }
 
 // MasterKeyLoaded reports whether a master key has been successfully loaded.

@@ -90,6 +90,8 @@ func (h *Handler) serveEpubMeta(c *gin.Context, isShare bool) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "password_required"})
 		case "forbidden":
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		case "expired":
+			c.JSON(http.StatusGone, gin.H{"error": "share_expired"})
 		default:
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		}
@@ -113,8 +115,13 @@ func (h *Handler) serveEpubMeta(c *gin.Context, isShare bool) {
 	}
 	defer reader.Close()
 
-	rAt := &readerAt{rs: reader, fileID: item.ID, fileSize: item.Size}
-	ensureZipMetadataCached(item.ID, item.Size, rAt)
+	identity, ok := tgclient.ArchiveIdentityOf(reader)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage_scope_changed"})
+		return
+	}
+	rAt := &readerAt{rs: reader, scope: identity, fileSize: item.Size}
+	ensureZipMetadataCached(identity, item.Size, rAt)
 	zr, err := zip.NewReader(rAt, item.Size)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "zip_error"})
@@ -221,6 +228,10 @@ func (h *Handler) serveEpubMeta(c *gin.Context, isShare bool) {
 		author = opf.Metadata.Creator[0]
 	}
 
+	if !identity.Current() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage_scope_changed"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"title":  title,
 		"author": author,
@@ -245,6 +256,8 @@ func (h *Handler) serveEpubResource(c *gin.Context, isShare bool) {
 			c.AbortWithStatus(http.StatusUnauthorized)
 		case "forbidden":
 			c.AbortWithStatus(http.StatusForbidden)
+		case "expired":
+			c.AbortWithStatus(http.StatusGone)
 		default:
 			c.AbortWithStatus(http.StatusNotFound)
 		}
@@ -267,11 +280,20 @@ func (h *Handler) serveEpubResource(c *gin.Context, isShare bool) {
 		return
 	}
 
-	// 1. Check resource cache first to avoid Telegram reader overhead
-	if data, cachedMime, found := getCachedZipResource(item.ID, resourcePath); found {
+	identity, err := tgclient.CaptureArchiveIdentity(h.cfg, item)
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	if data, cachedMime, found := getCachedZipResource(identity, resourcePath); found {
+		if !identity.Current() {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		c.Header("Content-Type", cachedMime)
-		c.Header("Cache-Control", "private, max-age=86400")
-		c.Writer.Write(data)
+		if _, err = (archiveScopedWriter{c.Writer, identity}).Write(data); err != nil && !c.Writer.Written() {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+		}
 		return
 	}
 
@@ -282,8 +304,13 @@ func (h *Handler) serveEpubResource(c *gin.Context, isShare bool) {
 	}
 	defer reader.Close()
 
-	rAt := &readerAt{rs: reader, fileID: item.ID, fileSize: item.Size}
-	ensureZipMetadataCached(item.ID, item.Size, rAt)
+	actual, ok := tgclient.ArchiveIdentityOf(reader)
+	if !ok || actual != identity {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	rAt := &readerAt{rs: reader, scope: identity, fileSize: item.Size}
+	ensureZipMetadataCached(identity, item.Size, rAt)
 	zr, err := zip.NewReader(rAt, item.Size)
 	if err != nil {
 		c.AbortWithStatus(http.StatusInternalServerError)
@@ -338,19 +365,26 @@ func (h *Handler) serveEpubResource(c *gin.Context, isShare bool) {
 	}
 
 	c.Header("Content-Type", mimeType)
-	c.Header("Cache-Control", "private, max-age=86400") // 24h browser cache
 
 	// 2. Read and cache if resource size fits criteria (<2MB)
 	if target.UncompressedSize64 <= 2*1024*1024 {
 		data, err := io.ReadAll(fr)
 		if err == nil {
-			setCachedZipResource(item.ID, target.Name, data, mimeType)
-			c.Writer.Write(data)
+			if !identity.Current() {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
+			setCachedZipResource(identity, target.Name, data, mimeType)
+			if _, err = (archiveScopedWriter{c.Writer, identity}).Write(data); err != nil && !c.Writer.Written() {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+			}
 			return
 		}
 	}
 
-	io.Copy(c.Writer, fr)
+	if _, err = io.Copy(archiveScopedWriter{c.Writer, identity}, fr); err != nil && !c.Writer.Written() {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+	}
 }
 
 // --- Helpers ---

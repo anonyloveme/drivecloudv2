@@ -9,7 +9,7 @@ import { useQueryClient } from '@tanstack/vue-query'
 import { usePasskeysQuery, useDeletePasskey, useRenamePasskey, PASSKEYS_KEY } from '../composables/useSettings'
 import ConfirmActionDialog from '@/shared/components/ConfirmActionDialog.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { data: passkeys, isLoading } = usePasskeysQuery()
 const deleteMut = useDeletePasskey()
 const renameMut = useRenamePasskey()
@@ -165,7 +165,7 @@ function submitRename() {
       <p class="mt-2 text-sm text-slate-400">{{ t('no_passkeys') }}</p>
     </div>
 
-    <div v-else class="max-w-md space-y-2">
+    <div v-else class="w-full min-w-0 space-y-2">
       <div
         v-for="pk in passkeys"
         :key="pk.id"
@@ -186,7 +186,7 @@ function submitRename() {
             <p class="text-sm font-medium">
               {{ pk.name ?? t('passkey_default_name', { id: pk.id }) }}
             </p>
-            <p class="text-xs text-slate-400">{{ new Date(pk.created_at).toLocaleDateString() }}</p>
+            <p class="text-xs text-slate-400">{{ new Date(pk.created_at).toLocaleDateString(locale) }}</p>
           </div>
         </div>
         <div v-if="editingId !== pk.id" class="flex items-center gap-1">

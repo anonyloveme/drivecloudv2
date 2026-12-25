@@ -64,7 +64,7 @@ function formatBytes(bytes: number): string {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div class="flex h-full min-w-0 w-full flex-col overflow-hidden">
     <!-- Header -->
     <div class="shrink-0 px-4 pt-4 md:px-6 md:pt-6">
       <PageHero
@@ -81,7 +81,7 @@ function formatBytes(bytes: number): string {
           </span>
         </template>
         <template #actions>
-          <button class="btn-glass !py-2" @click="refetch()">
+          <button class="btn-glass !py-2 max-sm:min-h-11 max-sm:min-w-11" :aria-label="t('refresh')" :title="t('refresh')" @click="refetch()">
             <RefreshCw :size="16" :class="isLoading ? 'animate-spin' : ''" />
             <span class="hidden sm:inline">{{ t('refresh') }}</span>
           </button>
@@ -119,8 +119,8 @@ function formatBytes(bytes: number): string {
     >
       <!-- Header (desktop only — mobile uses stacked cards) -->
       <div
-        class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 sm:grid"
-        style="grid-template-columns: 1fr 200px 80px 100px"
+        class="mb-1 hidden items-center gap-2 border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:border-slate-700 xl:grid"
+        style="grid-template-columns: minmax(0, 1fr) minmax(0, clamp(140px, 22vw, 300px)) 88px 100px"
       >
         <span>{{ t('files.name') }}</span>
         <span>{{ t('link_share') }}</span>
@@ -141,8 +141,8 @@ function formatBytes(bytes: number): string {
       <div
         v-for="file in files"
         :key="file.id"
-        class="group flex flex-col gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 sm:grid sm:items-center sm:py-2.5"
-        style="grid-template-columns: 1fr 200px 80px 100px"
+        class="group flex flex-col gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 xl:grid xl:items-center xl:py-2.5"
+        style="grid-template-columns: minmax(0, 1fr) minmax(0, clamp(140px, 22vw, 300px)) 88px 100px"
       >
         <!-- Name + actions (row 1 on mobile) -->
         <div class="flex min-w-0 items-center gap-2">
@@ -162,18 +162,18 @@ function formatBytes(bytes: number): string {
             </p>
           </div>
           <!-- Actions sit next to the name on mobile so they stay reachable -->
-          <div class="flex shrink-0 items-center gap-1 sm:hidden">
+          <div class="flex shrink-0 items-center gap-1 xl:hidden">
             <button
-              class="rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
-              :title="t('copy_share_link')"
+              class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+              :title="t('copy_share_link')" :aria-label="t('copy_share_link')"
               @click="copyLink(file)"
             >
               <Check v-if="copiedId === file.id" :size="16" class="text-green-500" />
               <Copy v-else :size="16" />
             </button>
             <button
-              class="rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
-              :title="t('revoke_link')"
+              class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+              :title="t('revoke_link')" :aria-label="t('revoke_link')"
               @click="handleRevokeClick(file)"
             >
               <Trash2 :size="16" />
@@ -191,27 +191,27 @@ function formatBytes(bytes: number): string {
             <ExternalLink :size="12" class="shrink-0" />
             <span class="truncate">/s/{{ file.share_token?.slice(0, 8) }}...</span>
           </a>
-          <span class="shrink-0 text-xs text-slate-400 sm:hidden">
+          <span class="shrink-0 text-xs text-slate-400 xl:hidden">
             · {{ file.share_views }} {{ t('view_count') }}
           </span>
         </div>
 
         <!-- Views (desktop only) -->
-        <span class="hidden text-center text-sm text-slate-500 sm:block">{{ file.share_views }}</span>
+        <span class="hidden text-center text-sm text-slate-500 xl:block">{{ file.share_views }}</span>
 
         <!-- Actions (desktop only) -->
-        <div class="hidden items-center gap-1 sm:flex">
+        <div class="hidden items-center gap-1 xl:flex">
           <button
-            class="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
-            :title="t('copy_share_link')"
+            class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-primary-500 dark:hover:bg-slate-700"
+            :title="t('copy_share_link')" :aria-label="t('copy_share_link')"
             @click="copyLink(file)"
           >
             <Check v-if="copiedId === file.id" :size="14" class="text-green-500" />
             <Copy v-else :size="14" />
           </button>
           <button
-            class="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
-            :title="t('revoke_link')"
+            class="grid size-11 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+            :title="t('revoke_link')" :aria-label="t('revoke_link')"
             @click="handleRevokeClick(file)"
           >
             <Trash2 :size="14" />

@@ -17,7 +17,9 @@ import ar from './locales/ar.json'
 import hi from './locales/hi.json'
 import km from './locales/km.json'
 
-const savedLocale = localStorage.getItem('locale') || 'en'
+const enabledLocales = ['vi', 'en', 'ja', 'ru', 'zh', 'ar', 'hi', 'km']
+const storedLocale = localStorage.getItem('locale')
+const savedLocale = storedLocale && enabledLocales.includes(storedLocale) ? storedLocale : 'vi'
 
 const i18n = createI18n({
   legacy: false,

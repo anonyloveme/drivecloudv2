@@ -76,9 +76,9 @@ function handleThemeChange(theme: ThemeMode) {
 </script>
 
 <template>
-  <div class="space-y-8">
+  <div class="workspace-account-grid min-w-0">
     <!-- Appearance -->
-    <div>
+    <div class="min-w-0 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
       <h3 class="mb-1 flex items-center gap-2 text-sm font-extrabold text-slate-800 dark:text-white">
         <Sun :size="16" class="text-primary-500" />
         {{ t('appearance') }}
@@ -86,7 +86,7 @@ function handleThemeChange(theme: ThemeMode) {
       <p class="mb-3 text-xs font-semibold text-slate-500 dark:text-slate-400">
         {{ t('appearance_desc') }}
       </p>
-      <div class="grid max-w-lg grid-cols-3 gap-2">
+      <div class="grid w-full max-w-lg grid-cols-3 gap-2">
         <button
           v-for="theme in themes"
           :key="theme.key"
@@ -120,13 +120,13 @@ function handleThemeChange(theme: ThemeMode) {
     </div>
 
     <!-- Change password -->
-    <div>
+    <div class="min-w-0 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
       <h3 class="mb-1 flex items-center gap-2 text-sm font-extrabold text-slate-800 dark:text-white">
         <KeyRound :size="16" class="text-primary-500" />
         {{ t('change_password') }}
       </h3>
 
-      <div class="max-w-sm space-y-3">
+      <div class="w-full max-w-md space-y-3">
         <input
           v-model="oldPassword"
           type="password"

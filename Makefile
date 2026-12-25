@@ -42,7 +42,7 @@ frontend:
 	@echo "===> Building frontend assets..."
 	@cd web && chmod +x build-frontend.sh && ./build-frontend.sh
 
-test:
+test: frontend-next
 	@echo "===> Running tests..."
 	go test ./...
 

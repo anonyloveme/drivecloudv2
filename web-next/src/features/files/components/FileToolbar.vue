@@ -32,7 +32,7 @@ const { t } = useI18n()
         {{ t('files.n_selected', { n: selectedCount }) }}
       </span>
       <button
-        class="btn-soft min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
+        class="btn-soft min-h-11 max-sm:min-w-11 !px-3 !py-1.5 text-xs sm:min-h-0"
         :disabled="isZipping"
         :aria-busy="isZipping"
         :aria-label="isZipping ? t('files.zipping') : t('download')"
@@ -44,7 +44,7 @@ const { t } = useI18n()
         <span class="hidden sm:inline">{{ isZipping ? t('files.zipping') : t('download') }}</span>
       </button>
       <button
-        class="btn-danger min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
+        class="btn-danger min-h-11 max-sm:min-w-11 !px-3 !py-1.5 text-xs sm:min-h-0"
         :aria-label="t('delete')"
         :title="t('delete')"
         @click="emit('deleteSelected')"
@@ -74,7 +74,7 @@ const { t } = useI18n()
           type="text"
           :placeholder="t('search_placeholder')"
           :aria-label="t('search_placeholder')"
-          class="field-sm !rounded-xl !py-2 !pl-9 !pr-8"
+          class="field-sm max-sm:min-h-11 !rounded-xl !py-2 !pl-9 !pr-8"
           @input="emit('update:search', ($event.target as HTMLInputElement).value)"
         />
         <button
@@ -91,7 +91,7 @@ const { t } = useI18n()
       <!-- Chọn tất cả: v1 chỉ có tick từng ô, không có nút này -->
       <button
         v-if="totalCount > 0"
-        class="btn-soft min-h-11 !px-3 !py-1.5 text-xs sm:min-h-0"
+        class="btn-soft min-h-11 max-sm:min-w-11 !px-3 !py-1.5 text-xs sm:min-h-0"
         :title="t('files.select_all')"
         :aria-label="t('files.select_all')"
         @click="emit('selectAll')"
@@ -104,25 +104,25 @@ const { t } = useI18n()
     <!-- View toggle -->
     <div class="ml-auto flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-white/5">
       <button
-        class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
+        class="flex h-11 w-11 sm:h-7 sm:w-7 items-center justify-center rounded-lg transition-all"
         :class="
           viewMode === 'list'
             ? 'bg-primary-50 text-primary-600 shadow-sm dark:bg-primary-500/20 dark:text-primary-300'
             : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
         "
-        :title="t('view_list')"
+        :aria-label="t('view_list')" :aria-pressed="viewMode === 'list'" :title="t('view_list')"
         @click="emit('update:viewMode', 'list')"
       >
         <LayoutList :size="16" />
       </button>
       <button
-        class="flex h-7 w-7 items-center justify-center rounded-lg transition-all"
+        class="flex h-11 w-11 sm:h-7 sm:w-7 items-center justify-center rounded-lg transition-all"
         :class="
           viewMode === 'grid'
             ? 'bg-primary-50 text-primary-600 shadow-sm dark:bg-primary-500/20 dark:text-primary-300'
             : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
         "
-        :title="t('view_grid')"
+        :aria-label="t('view_grid')" :aria-pressed="viewMode === 'grid'" :title="t('view_grid')"
         @click="emit('update:viewMode', 'grid')"
       >
         <LayoutGrid :size="16" />

@@ -60,7 +60,7 @@ async function handleTorrentFileUpload(e: Event) {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-4">
+  <div class="w-full min-w-0 space-y-4">
     <div
       v-if="!torrentEnabled"
       class="rounded-lg bg-amber-50 p-4 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -71,10 +71,10 @@ async function handleTorrentFileUpload(e: Event) {
     <template v-else>
       <div>
         <label class="mb-1 block text-sm font-medium">{{ t('remote.magnet_or_url') }}</label>
-        <div class="flex gap-2">
+        <div class="flex min-w-0 flex-wrap gap-2">
           <input
             v-model="torrentInput"
-            class="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
+            class="min-h-11 min-w-0 flex-[1_1_12rem] rounded-lg border border-slate-300 px-3 py-2.5 text-sm dark:border-slate-600 dark:bg-slate-700"
             placeholder="magnet:?xt=urn:btih:..."
             @keydown.enter="startTorrentAdd"
           />

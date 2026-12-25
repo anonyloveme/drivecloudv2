@@ -1,160 +1,344 @@
 package api
 
 import (
-	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"regexp"
-	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-
-	"telecloud/database"
-	"telecloud/tgclient"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"telecloud/database"
+	"telecloud/tgclient"
+	"telecloud/ws"
 )
-
-const (
-	driveAPIBase     = "https://www.googleapis.com/drive/v3/files"
-	maxGDriveDepth   = 10
-	maxGDriveFiles   = 50000
-	googleNativeMime = "application/vnd.google-apps."
-)
-
-var gdriveDebug = os.Getenv("GDRIVE_DEBUG") == "1"
 
 var tokenMu sync.Mutex
+var driveImportSlots = make(chan struct{}, 2)
+var drivePreviewSlots = make(chan struct{}, 4)
 
-type gdriveFile struct {
-	ID           string
-	Name         string
-	MimeType     string
-	Size         int64
-	RelativePath string
+// Public key-mode never borrows the administrator's OAuth grant.
+func selectGDriveMode(mode, user, owner string, admin, keySet, privateSet bool) (string, error) {
+	if mode == "" {
+		mode = "public"
+	}
+	switch mode {
+	case "public":
+		if keySet {
+			return mode, nil
+		}
+		return "", errors.New("gdrive_auth_not_configured")
+	case "private":
+		if admin && user != "" && owner == user && privateSet {
+			return mode, nil
+		}
+		return "", errors.New("gdrive_private_not_available")
+	default:
+		return "", errors.New("gdrive_mode_invalid")
+	}
+}
+func drivePublicKey() string {
+	k := database.GetSetting("gdrive_api_key")
+	if k == "" {
+		k = os.Getenv("GDRIVE_API_KEY")
+	}
+	return k
+}
+func privateDriveOwner() string   { return database.GetSetting("gdrive_oauth_owner") }
+func privateDriveGrantID() string { return database.GetSetting("gdrive_oauth_grant_id") }
+func driveOAuthReady() bool {
+	return database.GetSetting("gdrive_oauth_client_id") != "" && database.GetSetting("gdrive_oauth_client_secret") != "" && database.GetSetting("gdrive_oauth_redirect_uri") != ""
+}
+func drivePrivateConnected(user string, admin bool) bool {
+	return admin && user != "" && privateDriveOwner() == user && privateDriveGrantID() != "" && database.GetSetting("gdrive_oauth_refresh_token") != "" && driveOAuthReady()
 }
 
-type gdriveListResp struct {
-	Files []struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		MimeType string `json:"mimeType"`
-		Size     string `json:"size"`
-	} `json:"files"`
-	NextPageToken string `json:"nextPageToken"`
+func driveGrantNeedsReconnect(admin, refreshSet, connected bool) bool {
+	return admin && refreshSet && !connected
+}
+func driveReconnectStatus(admin, connected bool) bool {
+	if !admin {
+		return false
+	}
+	return driveGrantNeedsReconnect(admin, database.GetSetting("gdrive_oauth_refresh_token") != "", connected)
 }
 
-func parseGDriveFolderID(input string) string {
-	input = strings.TrimSpace(input)
-	re := regexp.MustCompile(`folders/([a-zA-Z0-9_-]+)`)
-	if m := re.FindStringSubmatch(input); len(m) > 1 {
-		return m[1]
-	}
-	re = regexp.MustCompile(`[?&]id=([a-zA-Z0-9_-]+)`)
-	if m := re.FindStringSubmatch(input); len(m) > 1 {
-		return m[1]
-	}
-
-	// Chỉ nhận chuỗi là ID thuần khi nó KHÔNG trông giống URL. Trước đây
-	// "khong-phai-url" (14 ký tự) cũng được coi là ID hợp lệ, nên handler tạo
-	// task rồi để nó chết ngầm thay vì trả 400 ngay cho người dùng.
-	if strings.ContainsAny(input, ":/ ?#&=") {
-		return ""
-	}
-	// ID thật của Drive dài ~33-44 ký tự; đòi tối thiểu 20 để loại rác ngắn.
-	if regexp.MustCompile(`^[a-zA-Z0-9_-]{20,}$`).MatchString(input) {
-		return input
-	}
-	return ""
+type driveImportRequest struct {
+	OpenTaskID      string `json:"open_task_id,omitempty"`
+	FolderURL       string `json:"folder_url"`
+	Path            string `json:"path"`
+	ConflictMode    string `json:"conflict_mode"`
+	AuthMode        string `json:"auth_mode"`
+	PreviewOnly     bool   `json:"preview_only"`
+	BrowseOnly      bool   `json:"browse_only"`
+	DestinationOnly bool   `json:"destination_only"`
+	BrowseFolder    string `json:"browse_folder"`
+	BrowsePage      string `json:"browse_page"`
 }
 
+func checkDriveRestrictedRoot(q database.Queryer, p string, admin bool) error {
+	if !admin || p == "/" {
+		return nil
+	}
+	root := strings.Split(strings.TrimPrefix(p, "/"), "/")[0]
+	var count int
+	if q.Get(&count, "SELECT COUNT(*) FROM child_accounts WHERE username = ?", root) != nil || count > 0 {
+		return errors.New("drive_destination_forbidden")
+	}
+	return nil
+}
+func checkDriveDestination(q database.Queryer, p, owner string, admin bool) error {
+	if owner == "" {
+		return errors.New("drive_destination_forbidden")
+	}
+	if e := checkDriveRestrictedRoot(q, p, admin); e != nil {
+		return e
+	}
+	if !admin && !(p == "/"+owner || strings.HasPrefix(p, "/"+owner+"/")) {
+		return errors.New("drive_destination_forbidden")
+	}
+	// Verify each ancestor in the caller namespace. An orphan or deleted parent is not a valid target.
+	for current := p; needsFolderLookup(current, owner, admin); current = path.Dir(current) {
+		var id int
+		if e := q.Get(&id, "SELECT id FROM files WHERE path=? AND filename=? AND owner=? AND is_folder=1 AND deleted_at IS NULL LIMIT 1", path.Dir(current), path.Base(current), owner); e != nil {
+			return errors.New("folder_not_found")
+		}
+		if current == "/" {
+			return errors.New("folder_not_found")
+		}
+	}
+	return nil
+}
+func driveDestinationPath(raw, owner string, admin bool) (string, error) {
+	if owner == "" {
+		return "", errors.New("drive_destination_forbidden")
+	}
+	if raw == "" {
+		raw = "/"
+	}
+	if len(raw) > 4096 || strings.Count(raw, "/") > 128 || !strings.HasPrefix(raw, "/") || path.Clean(raw) != raw || strings.ContainsAny(raw, "\\\x00\r\n") {
+		return "", errors.New("drive_destination_invalid")
+	}
+	return mapPath(raw, owner, admin), nil
+}
+func validateDriveDestination(raw, owner string, admin bool) (string, error) {
+	p, e := driveDestinationPath(raw, owner, admin)
+	if e != nil {
+		return "", e
+	}
+	return p, checkDriveDestination(database.RODB, p, owner, admin)
+}
+
+type driveDestinationFolder struct {
+	ID       int64  `db:"id" json:"id"`
+	Filename string `db:"filename" json:"filename"`
+}
+
+func sendDriveDestinationError(c *gin.Context, err error) {
+	status := http.StatusBadRequest
+	switch err.Error() {
+	case "drive_destination_forbidden":
+		status = http.StatusForbidden
+	case "folder_not_found":
+		status = http.StatusNotFound
+	}
+	c.JSON(status, gin.H{"error": err.Error()})
+}
+
+// Local destination metadata only. Never contacts Google, returns file contents or reveals storage credentials.
+func (h *Handler) handleDriveDestination(c *gin.Context, req driveImportRequest) {
+	owner, admin := c.GetString("username"), c.GetBool("is_admin")
+	if owner == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	dest, e := driveDestinationPath(req.Path, owner, admin)
+	if e != nil {
+		sendDriveDestinationError(c, e)
+		return
+	}
+	tx, e := database.RODB.Beginx()
+	if e != nil {
+		c.JSON(500, gin.H{"error": "drive_destination_list_failed"})
+		return
+	}
+	defer tx.Rollback()
+	if e = checkDriveDestination(tx, dest, owner, admin); e != nil {
+		sendDriveDestinationError(c, e)
+		return
+	}
+	folders := make([]driveDestinationFolder, 0)
+	q := "SELECT f.id, f.filename FROM files f WHERE f.path=? AND f.owner=? AND f.is_folder=1 AND f.deleted_at IS NULL"
+	if admin && dest == "/" {
+		q += " AND NOT EXISTS (SELECT 1 FROM child_accounts ca WHERE ca.username=f.filename)"
+	}
+	q += " ORDER BY f.filename ASC,f.id ASC"
+	if e = tx.Select(&folders, q, dest, owner); e != nil {
+		c.JSON(500, gin.H{"error": "drive_destination_list_failed"})
+		return
+	}
+	if e = tx.Commit(); e != nil {
+		c.JSON(500, gin.H{"error": "drive_destination_list_failed"})
+		return
+	}
+	if folders == nil {
+		folders = make([]driveDestinationFolder, 0)
+	}
+	c.JSON(200, gin.H{"path": unmapPath(dest, owner, admin), "folders": folders})
+}
 func (h *Handler) handlePostGDriveImport(c *gin.Context) {
-	var req struct {
-		FolderURL string `json:"folder_url"`
-		Path      string `json:"path"`
-		// ConflictMode quyết định khi tên file đã tồn tại trong thư mục đích:
-		//   "rename" (mặc định) — thêm hậu tố (1), (2)...
-		//   "overwrite"          — xoá bản cũ rồi ghi bản mới
-		//   "skip"               — bỏ qua file trùng tên
-		ConflictMode string `json:"conflict_mode"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.FolderURL == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing_folder_url"})
+	var req driveImportRequest
+	if e := c.ShouldBindJSON(&req); e != nil {
+		c.JSON(400, gin.H{"error": "invalid_request"})
 		return
 	}
-
-	// Try OAuth first, fall back to API key
-	accessToken := getValidAccessToken()
-	apiKey := database.GetSetting("gdrive_api_key")
-	if apiKey == "" {
-		apiKey = os.Getenv("GDRIVE_API_KEY")
-	}
-	if accessToken == "" && apiKey == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "gdrive_auth_not_configured"})
+	if req.OpenTaskID != "" {
+		if req.DestinationOnly || req.BrowseOnly || req.PreviewOnly {
+			c.JSON(400, gin.H{"error": "invalid_request"})
+			return
+		}
+		h.handleGoogleTaskDestination(c, req.OpenTaskID)
 		return
 	}
-
-	folderID := parseGDriveFolderID(req.FolderURL)
-	if folderID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_folder_url"})
+	if req.DestinationOnly {
+		if req.BrowseOnly || req.PreviewOnly {
+			c.JSON(400, gin.H{"error": "invalid_request"})
+			return
+		}
+		h.handleDriveDestination(c, req)
 		return
 	}
-
-	username := c.GetString("username")
-	isAdmin := c.GetBool("is_admin")
-	dbPath := mapPath(req.Path, username, isAdmin)
-
-	taskID := uuid.New().String()
-	if req.ConflictMode != "overwrite" && req.ConflictMode != "skip" {
+	if req.BrowseOnly {
+		h.handleDriveBrowse(c, req)
+		return
+	}
+	ref, e := parseDriveReference(req.FolderURL)
+	if e != nil {
+		c.JSON(400, gin.H{"error": e.Error()})
+		return
+	}
+	owner, admin := c.GetString("username"), c.GetBool("is_admin")
+	key := drivePublicKey()
+	mode, e := selectGDriveMode(req.AuthMode, owner, privateDriveOwner(), admin, key != "", drivePrivateConnected(owner, admin))
+	if e != nil {
+		c.JSON(403, gin.H{"error": e.Error()})
+		return
+	}
+	dest, e := validateDriveDestination(req.Path, owner, admin)
+	if e != nil {
+		c.JSON(400, gin.H{"error": e.Error()})
+		return
+	}
+	if req.ConflictMode == "" {
 		req.ConflictMode = "rename"
 	}
-	go h.processGDriveImport(taskID, folderID, dbPath, apiKey, accessToken, username, req.ConflictMode)
-
-	c.JSON(http.StatusOK, gin.H{"task_id": taskID})
-}
-
-func (h *Handler) handleGetGDriveStatus(c *gin.Context) {
-	apiKey := database.GetSetting("gdrive_api_key")
-	if apiKey == "" {
-		apiKey = os.Getenv("GDRIVE_API_KEY")
+	// Never delete an existing destination as part of remote import. Keep both or skip.
+	if req.ConflictMode != "rename" && req.ConflictMode != "skip" {
+		c.JSON(400, gin.H{"error": "drive_conflict_mode_invalid"})
+		return
 	}
-	refreshToken := database.GetSetting("gdrive_oauth_refresh_token")
-	clientID := database.GetSetting("gdrive_oauth_client_id")
-	c.JSON(http.StatusOK, gin.H{
-		"configured":      apiKey != "" || refreshToken != "",
-		"api_key_set":     apiKey != "",
-		"oauth_connected": refreshToken != "",
-		"oauth_client_id": clientID != "",
-	})
+	var token func(context.Context) string
+	grantID := ""
+	if mode == "private" {
+		key = ""
+		grantID = privateDriveGrantID()
+		token = func(ctx context.Context) string { return getValidDriveAccessToken(ctx, owner, grantID) }
+	}
+	client := newDriveReadClient(key, token)
+	if mode == "private" {
+		client.grantID = grantID
+		client.grantOwner = owner
+		if checkDriveClientGrant(database.RODB, client) != nil {
+			c.JSON(403, gin.H{"error": "gdrive_private_not_available"})
+			return
+		}
+	}
+	if req.PreviewOnly {
+		select {
+		case drivePreviewSlots <- struct{}{}:
+			defer func() { <-drivePreviewSlots }()
+		default:
+			c.JSON(429, gin.H{"error": "drive_busy"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
+		defer cancel()
+		plan, e := client.plan(ctx, ref, maxGDriveEntries)
+		if e != nil {
+			c.JSON(400, gin.H{"error": "drive_preview_failed", "reason": e.Error()})
+			return
+		}
+		sample := []string{}
+		for _, f := range plan.Files {
+			if len(sample) >= 12 {
+				break
+			}
+			sample = append(sample, path.Join(f.Parent, f.Name))
+		}
+		c.JSON(200, gin.H{"name": plan.Name, "kind": plan.Kind, "files": len(plan.Files), "folders": len(plan.Folders), "skipped": plan.Skipped, "bytes": plan.Bytes, "unknown_sizes": plan.Unknown, "sample": sample})
+		return
+	}
+	if h.cfg.TempDir == "" {
+		c.JSON(503, gin.H{"error": "drive_temp_not_configured"})
+		return
+	}
+	select {
+	case driveImportSlots <- struct{}{}:
+	default:
+		c.JSON(429, gin.H{"error": "drive_busy"})
+		return
+	}
+	taskID := uuid.NewString()
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+	tgclient.TaskMutex.Lock()
+	tgclient.TaskCancels[taskID] = cancel
+	tgclient.TaskMutex.Unlock()
+	tgclient.UpdateGoogleImportTask(taskID, owner, "processing", "Google Drive: listing", ws.GoogleImportProgress{})
+	go h.processDrivePlan(ctx, cancel, client, ref, taskID, dest, owner, admin, req.ConflictMode)
+	c.JSON(200, gin.H{"task_id": taskID})
 }
-
+func (h *Handler) handleGetGDriveStatus(c *gin.Context) {
+	user, admin := c.GetString("username"), c.GetBool("is_admin")
+	connected := drivePrivateConnected(user, admin)
+	key := drivePublicKey() != ""
+	c.JSON(200, gin.H{"configured": key || connected, "api_key_set": key, "oauth_connected": connected, "oauth_client_id": admin && driveOAuthReady(), "can_connect": admin && driveOAuthReady(), "can_configure": admin, "needs_reconnect": driveReconnectStatus(admin, connected)})
+}
 func (h *Handler) handlePostGDriveAPIKey(c *gin.Context) {
 	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
-	apiKey := c.PostForm("api_key")
-	if err := database.SetSetting("gdrive_api_key", apiKey); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	key := strings.TrimSpace(c.PostForm("api_key"))
+	if e := database.SetSetting("gdrive_api_key", key); e != nil {
+		c.JSON(500, gin.H{"error": "save_failed"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success", "configured": apiKey != ""})
+	c.JSON(200, gin.H{"status": "success", "configured": key != ""})
 }
-
+func clearDriveGrantLocked() error {
+	// Invalidate authorization before clearing old tokens. Fail closed on storage errors.
+	if e := database.SetSetting("gdrive_oauth_owner", ""); e != nil {
+		return e
+	}
+	for _, key := range []string{"gdrive_oauth_grant_id", "gdrive_oauth_access_token", "gdrive_oauth_refresh_token", "gdrive_oauth_token_expiry", "gdrive_oauth_state", "gdrive_oauth_state_owner", "gdrive_oauth_state_expiry"} {
+		if e := database.SetSetting(key, ""); e != nil {
+			return e
+		}
+	}
+	return nil
+}
 func (h *Handler) handlePostGDriveOAuthConfig(c *gin.Context) {
 	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
 	var req struct {
@@ -162,973 +346,477 @@ func (h *Handler) handlePostGDriveOAuthConfig(c *gin.Context) {
 		ClientSecret string `json:"client_secret"`
 		RedirectURI  string `json:"redirect_uri"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+	if c.ShouldBindJSON(&req) != nil || req.ClientID == "" || req.ClientSecret == "" || req.RedirectURI == "" {
+		c.JSON(400, gin.H{"error": "all_fields_required"})
 		return
 	}
-	if req.ClientID == "" || req.ClientSecret == "" || req.RedirectURI == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "all_fields_required"})
+	callback, e := url.Parse(req.RedirectURI)
+	if e != nil || callback.User != nil || callback.Path != "/api/gdrive/oauth/callback" || callback.RawQuery != "" || callback.Fragment != "" || (callback.Scheme != "https" && !(callback.Scheme == "http" && (callback.Hostname() == "localhost" || callback.Hostname() == "127.0.0.1"))) {
+		c.JSON(400, gin.H{"error": "invalid_redirect_uri"})
 		return
 	}
-	database.SetSetting("gdrive_oauth_client_id", req.ClientID)
-	database.SetSetting("gdrive_oauth_client_secret", req.ClientSecret)
-	database.SetSetting("gdrive_oauth_redirect_uri", req.RedirectURI)
-	c.JSON(http.StatusOK, gin.H{"status": "success"})
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	if database.GetSetting("gdrive_oauth_client_id") != req.ClientID || database.GetSetting("gdrive_oauth_client_secret") != req.ClientSecret || database.GetSetting("gdrive_oauth_redirect_uri") != req.RedirectURI {
+		if clearDriveGrantLocked() != nil {
+			c.JSON(500, gin.H{"error": "save_failed"})
+			return
+		}
+	}
+	for k, v := range map[string]string{"gdrive_oauth_client_id": req.ClientID, "gdrive_oauth_client_secret": req.ClientSecret, "gdrive_oauth_redirect_uri": req.RedirectURI} {
+		if database.SetSetting(k, v) != nil {
+			c.JSON(500, gin.H{"error": "save_failed"})
+			return
+		}
+	}
+	c.JSON(200, gin.H{"status": "success"})
 }
 
-func (h *Handler) processGDriveImport(taskID, folderID, dbPath, apiKey, accessToken, owner, conflictMode string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tgclient.TaskMutex.Lock()
-	tgclient.TaskCancels[taskID] = cancel
-	tgclient.TaskMutex.Unlock()
-	defer func() {
-		tgclient.TaskMutex.Lock()
-		delete(tgclient.TaskCancels, taskID)
-		tgclient.TaskMutex.Unlock()
-	}()
-
-	tgclient.UpdateTask(taskID, "listing", 0, "gdrive_listing", owner)
-
-	// Fetch root folder name to include in path
-	rootName := sanitizePathSegment(getDriveFileName(ctx, apiKey, accessToken, folderID))
-	if rootName == "" {
-		rootName = "gdrive_import"
-	}
-	log.Printf("[GDrive] Starting import: folderID=%s rootName=%q dbPath=%q auth=%s", folderID, rootName, dbPath, authMode(accessToken, apiKey))
-
-	// Pass root folder name as initial parentPath so the tree mirrors Drive
-	files, folders, skipped, err := listDriveFilesRecursive(ctx, apiKey, accessToken, folderID, rootName, 0)
-	if err != nil {
-		log.Printf("[GDrive] listDriveFilesRecursive failed: %v", err)
-		tgclient.UpdateTask(taskID, "error", 0, "gdrive_list_failed: "+truncate(err.Error(), 200), owner)
-		return
-	}
-
-	total := len(files)
-	if total == 0 && len(skipped) == 0 && len(folders) == 0 {
-		tgclient.UpdateTask(taskID, "done", 100, "gdrive_empty", owner)
-		return
-	}
-
-	// Build the FULL folder tree from collected folder relative paths (includes empty folders).
-	// Sort by depth so parents are created before children.
-	// Ensure rootName itself is in the list (first, depth 0).
-	hasRoot := false
-	for _, fp := range folders {
-		if fp == rootName {
-			hasRoot = true
-			break
-		}
-	}
-	if !hasRoot {
-		folders = append([]string{rootName}, folders...)
-	}
-	sortFoldersByDepth(folders)
-	log.Printf("[GDrive] Total: %d files, %d folders, %d skipped", total, len(folders), len(skipped))
-	for _, folderRelPath := range folders {
-		folderAbsPath := path.Clean(dbPath + "/" + folderRelPath)
-		log.Printf("[GDrive] Creating folder: %s (rel=%s)", folderAbsPath, folderRelPath)
-		if err := database.EnsureFoldersExist(folderAbsPath, owner); err != nil {
-			log.Printf("[GDrive] WARNING: EnsureFoldersExist failed for %s: %v", folderAbsPath, err)
-		}
-	}
-
-	// Debug: log target paths for first ~10 files
-	if gdriveDebug {
-		for i, f := range files {
-			if i >= 10 {
-				break
-			}
-			targetPath := dbPath
-			if f.RelativePath != "" {
-				targetPath = path.Clean(dbPath + "/" + f.RelativePath)
-			}
-			log.Printf("[GDrive] File target: %s/%s (rel=%s, dbPath=%s)", targetPath, f.Name, f.RelativePath, dbPath)
-		}
-	}
-
-	// Log the full sorted folder list for verification
-	if gdriveDebug {
-		for i, fp := range folders {
-			log.Printf("[GDrive] Folder[%d]: %s", i, fp)
-		}
-	}
-
-	// BUG2 FIX: Worker pool with bounded concurrency
-	concurrency := 3
-	if h.cfg.UploadConcurrency > 0 && h.cfg.UploadConcurrency < concurrency {
-		concurrency = h.cfg.UploadConcurrency
-	}
-
-	var (
-		imported int64
-		failedMu sync.Mutex
-		failed   []string
-		done     int64
-	)
-
-	tgclient.UpdateTask(taskID, "importing", 0, fmt.Sprintf("gdrive_importing|%d|%d", total, len(skipped)), owner)
-
-	// Shuffle files so workers process files from ALL folders interleaved,
-	// not sequentially by folder (which starves later folders).
-	rand.Shuffle(len(files), func(i, j int) { files[i], files[j] = files[j], files[i] })
-
-	jobs := make(chan gdriveFile, len(files))
-	for _, f := range files {
-		jobs <- f
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for w := 0; w < concurrency; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for f := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-
-				targetPath := dbPath
-				if f.RelativePath != "" {
-					targetPath = path.Clean(dbPath + "/" + f.RelativePath)
-				}
-
-				// Belt-and-suspenders: ensure target folder exists right before import
-				if err := database.EnsureFoldersExist(targetPath, owner); err != nil {
-					log.Printf("[GDrive] WARNING: worker EnsureFoldersExist(%s) failed: %v", targetPath, err)
-				}
-
-				if err := h.importOneDriveFile(ctx, f, targetPath, apiKey, accessToken, owner, taskID, conflictMode); err != nil {
-					log.Printf("[GDrive] Failed to import %s: %v", f.Name, err)
-					failedMu.Lock()
-					failed = append(failed, f.Name)
-					failedMu.Unlock()
-				} else {
-					atomic.AddInt64(&imported, 1)
-				}
-
-				atomic.AddInt64(&done, 1)
-				doneVal := atomic.LoadInt64(&done)
-				if doneVal%10 == 0 || doneVal == int64(total) {
-					log.Printf("[GDrive] progress: %d/%d files imported", doneVal, total)
-				}
-				pct := int(doneVal) * 100 / total
-				tgclient.UpdateTask(taskID, "importing", pct,
-					fmt.Sprintf("gdrive_file|%s|%d|%d", f.Name, doneVal, total), owner)
-			}
-		}()
-	}
-
-	wg.Wait()
-
-	if ctx.Err() != nil {
-		tgclient.UpdateTask(taskID, "cancelled", int(atomic.LoadInt64(&done))*100/total, "cancelled", owner)
-		return
-	}
-
-	failedMu.Lock()
-	failedCopy := append([]string{}, failed...)
-	failedMu.Unlock()
-
-	msg := fmt.Sprintf("gdrive_done|%d|%d|%d|%s", atomic.LoadInt64(&imported), len(failedCopy), len(skipped), strings.Join(failedCopy, ","))
-	tgclient.UpdateTask(taskID, "done", 100, msg, owner)
+type driveTokenResponse struct {
+	Access  string `json:"access_token"`
+	Refresh string `json:"refresh_token"`
+	Expires int    `json:"expires_in"`
 }
 
-// applyConflictMode áp dụng chế độ xử lý trùng tên và trả về tên cuối cùng.
-// skip=true nghĩa là bỏ qua file này.
-// applyConflictMode quyết định tên cuối cùng cho file sắp import.
-// skip=true nghĩa là bỏ qua hoàn toàn (không tải về).
-//
-// Lưu ý: ở chế độ overwrite, hàm này KHÔNG xoá bản cũ. Việc xoá do
-// ProcessCompleteUploadSync thực hiện trong transaction sau khi upload thành công,
-// nhờ vậy nếu mạng đứt giữa chừng thì file cũ vẫn còn nguyên.
-func applyConflictMode(mode, owner, targetPath, name string) (string, bool) {
-	var existingID int
-	err := database.RODB.Get(&existingID,
-		"SELECT id FROM files WHERE path = ? AND filename = ? AND owner = ? AND deleted_at IS NULL LIMIT 1",
-		targetPath, name, owner)
-	if err != nil {
-		// Không có bản ghi trùng -> giữ nguyên tên
-		return name, false
+func driveExchangeToken(ctx context.Context, form url.Values) (driveTokenResponse, error) {
+	var token driveTokenResponse
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	if e != nil {
+		return token, errors.New("drive_token_exchange_failed")
 	}
-
-	switch mode {
-	case "skip":
-		return "", true
-	case "overwrite":
-		// Giữ nguyên tên gốc; uploader sẽ thay thế bản cũ sau khi upload xong.
-		return name, false
-	default:
-		return database.GetUniqueFilename(database.RODB, targetPath, name, false, 0, owner), false
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("drive_token_redirect_denied") }}
+	resp, e := client.Do(req)
+	if e != nil {
+		return token, errors.New("drive_token_exchange_failed")
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&token) != nil || token.Access == "" || token.Expires <= 0 || token.Expires > 86400 {
+		return token, errors.New("drive_token_exchange_failed")
+	}
+	return token, nil
 }
-
-// deleteFileRecordByID xoá vĩnh viễn một bản ghi (kèm con nếu là folder,
-// kèm thumbnail). Dùng khi import ở chế độ overwrite.
-func deleteFileRecordByID(id int) error {
-	var row struct {
-		Filename  string  `db:"filename"`
-		Path      string  `db:"path"`
-		IsFolder  bool    `db:"is_folder"`
-		Owner     string  `db:"owner"`
-		ThumbPath *string `db:"thumb_path"`
+func getValidDriveAccessToken(ctx context.Context, owner, grantID string) string {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	if privateDriveOwner() != owner || owner == "" || grantID == "" || privateDriveGrantID() != grantID {
+		return ""
 	}
-	if err := database.RODB.Get(&row,
-		"SELECT filename, path, is_folder, owner, thumb_path FROM files WHERE id = ?", id); err != nil {
-		return err
+	refresh := database.GetSetting("gdrive_oauth_refresh_token")
+	if refresh == "" {
+		return ""
 	}
-
-	if row.IsFolder {
-		full := path.Join(row.Path, row.Filename)
-		prefix := full + "/"
-		if _, err := database.DB.Exec(
-			"DELETE FROM files WHERE owner = ? AND (path = ? OR path = ? OR path LIKE ?)",
-			row.Owner, full, prefix, prefix+"%"); err != nil {
-			return err
+	exp, e := time.Parse(time.RFC3339, database.GetSetting("gdrive_oauth_token_expiry"))
+	access := database.GetSetting("gdrive_oauth_access_token")
+	if e == nil && access != "" && time.Now().Add(time.Minute).Before(exp) {
+		return access
+	}
+	token, e := driveExchangeToken(ctx, url.Values{"client_id": {database.GetSetting("gdrive_oauth_client_id")}, "client_secret": {database.GetSetting("gdrive_oauth_client_secret")}, "refresh_token": {refresh}, "grant_type": {"refresh_token"}})
+	if e != nil {
+		return ""
+	}
+	if database.SetSetting("gdrive_oauth_access_token", token.Access) != nil || database.SetSetting("gdrive_oauth_token_expiry", time.Now().Add(time.Duration(token.Expires)*time.Second).Format(time.RFC3339)) != nil {
+		return ""
+	}
+	return token.Access
+}
+func (h *Handler) handleGDriveOAuthStart(c *gin.Context) {
+	if !c.GetBool("is_admin") {
+		c.JSON(403, gin.H{"error": "forbidden"})
+		return
+	}
+	owner := c.GetString("username")
+	if owner == "" || !driveOAuthReady() {
+		c.JSON(400, gin.H{"error": "gdrive_oauth_not_configured"})
+		return
+	}
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	state := uuid.NewString()
+	for k, v := range map[string]string{"gdrive_oauth_state": state, "gdrive_oauth_state_owner": owner, "gdrive_oauth_state_expiry": time.Now().Add(10 * time.Minute).Format(time.RFC3339)} {
+		if database.SetSetting(k, v) != nil {
+			c.JSON(500, gin.H{"error": "save_failed"})
+			return
 		}
+	}
+	q := url.Values{"client_id": {database.GetSetting("gdrive_oauth_client_id")}, "redirect_uri": {database.GetSetting("gdrive_oauth_redirect_uri")}, "response_type": {"code"}, "scope": {"https://www.googleapis.com/auth/drive.readonly"}, "access_type": {"offline"}, "prompt": {"consent"}, "state": {state}}
+	c.Redirect(307, "https://accounts.google.com/o/oauth2/v2/auth?"+q.Encode())
+}
+func (h *Handler) handleGDriveOAuthCallback(c *gin.Context) {
+	if c.Query("code") == "" {
+		c.JSON(400, gin.H{"error": "missing_code"})
+		return
+	}
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	state, owner := database.GetSetting("gdrive_oauth_state"), database.GetSetting("gdrive_oauth_state_owner")
+	exp, e := time.Parse(time.RFC3339, database.GetSetting("gdrive_oauth_state_expiry"))
+	if state == "" || state != c.Query("state") || owner == "" || e != nil || !time.Now().Before(exp) {
+		c.JSON(400, gin.H{"error": "invalid_state"})
+		return
+	}
+	if database.SetSetting("gdrive_oauth_state", "") != nil {
+		c.JSON(500, gin.H{"error": "save_failed"})
+		return
+	}
+	token, e := driveExchangeToken(c.Request.Context(), url.Values{"code": {c.Query("code")}, "client_id": {database.GetSetting("gdrive_oauth_client_id")}, "client_secret": {database.GetSetting("gdrive_oauth_client_secret")}, "redirect_uri": {database.GetSetting("gdrive_oauth_redirect_uri")}, "grant_type": {"authorization_code"}})
+	if e != nil || token.Refresh == "" {
+		c.JSON(400, gin.H{"error": "drive_token_exchange_failed"})
+		return
+	}
+	if database.SetSetting("gdrive_oauth_owner", "") != nil {
+		c.JSON(500, gin.H{"error": "save_failed"})
+		return
+	}
+	for k, v := range map[string]string{"gdrive_oauth_access_token": token.Access, "gdrive_oauth_refresh_token": token.Refresh, "gdrive_oauth_token_expiry": time.Now().Add(time.Duration(token.Expires) * time.Second).Format(time.RFC3339)} {
+		if database.SetSetting(k, v) != nil {
+			c.JSON(500, gin.H{"error": "save_failed"})
+			return
+		}
+	}
+	if database.SetSetting("gdrive_oauth_grant_id", uuid.NewString()) != nil || database.SetSetting("gdrive_oauth_owner", owner) != nil {
+		c.JSON(500, gin.H{"error": "save_failed"})
+		return
+	}
+	c.Redirect(307, "/remote?tab=gdrive")
+}
+func (h *Handler) handleGDriveOAuthStatus(c *gin.Context) {
+	owner, admin := c.GetString("username"), c.GetBool("is_admin")
+	connected := drivePrivateConnected(owner, admin)
+	c.JSON(200, gin.H{"connected": connected, "needs_reconnect": driveReconnectStatus(admin, connected), "client_id": admin && database.GetSetting("gdrive_oauth_client_id") != "", "client_secret": admin && database.GetSetting("gdrive_oauth_client_secret") != "", "redirect_uri": admin && database.GetSetting("gdrive_oauth_redirect_uri") != "", "config_complete": admin && driveOAuthReady()})
+}
+func (h *Handler) handleGDriveOAuthDisconnect(c *gin.Context) {
+	if !c.GetBool("is_admin") {
+		c.JSON(403, gin.H{"error": "forbidden"})
+		return
+	}
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+	if clearDriveGrantLocked() != nil {
+		c.JSON(500, gin.H{"error": "save_failed"})
+		return
+	}
+	c.JSON(200, gin.H{"status": "disconnected"})
+}
+func checkDriveClientGrant(q database.Queryer, client *driveReadClient) error {
+	if client == nil || client.token == nil {
 		return nil
 	}
-
-	if _, err := database.DB.Exec("DELETE FROM files WHERE id = ?", id); err != nil {
-		return err
+	if client.grantOwner == "" || client.grantID == "" {
+		return errors.New("drive_auth_expired")
 	}
-	if row.ThumbPath != nil && *row.ThumbPath != "" {
-		var refs int
-		_ = database.RODB.Get(&refs, "SELECT COUNT(*) FROM files WHERE thumb_path = ?", *row.ThumbPath)
-		if refs == 0 {
-			os.Remove(*row.ThumbPath)
-		}
+	var owner, id string
+	if q.Get(&owner, "SELECT value FROM settings WHERE key=?", "gdrive_oauth_owner") != nil || q.Get(&id, "SELECT value FROM settings WHERE key=?", "gdrive_oauth_grant_id") != nil || owner != client.grantOwner || id != client.grantID {
+		return errors.New("drive_auth_expired")
 	}
 	return nil
 }
-
-func (h *Handler) importOneDriveFile(ctx context.Context, f gdriveFile, targetPath, apiKey, accessToken, owner, taskID, conflictMode string) error {
-	// Chế độ "skip": bỏ qua ngay khi tên đã tồn tại, không cần tải về.
-	if conflictMode == "skip" {
-		var exists int
-		_ = database.RODB.Get(&exists,
-			"SELECT COUNT(*) FROM files WHERE path = ? AND filename = ? AND owner = ? AND deleted_at IS NULL",
-			targetPath, f.Name, owner)
-		if exists > 0 {
-			return nil
-		}
+func createDriveFolderWithID(parent, name, owner string, admin bool, client *driveReadClient) (string, int64, error) {
+	unlock := database.AcquireFileInsertLock(owner, parent)
+	defer unlock()
+	tx, err := database.DB.Beginx()
+	if err != nil {
+		return "", 0, err
 	}
+	defer tx.Rollback()
+	if err = checkDriveClientGrant(tx, client); err != nil {
+		return "", 0, err
+	}
+	if err = checkDriveDestination(tx, parent, owner, admin); err != nil {
+		return "", 0, err
+	}
+	n := database.GetUniqueFilename(tx, parent, name, true, 0, owner)
+	p := path.Join(parent, n)
+	if err = checkDriveRestrictedRoot(tx, p, admin); err != nil {
+		return "", 0, err
+	}
+	id, err := database.InsertAndGetID(tx, "INSERT INTO files (filename,path,is_folder,owner) VALUES (?,?,1,?)", n, parent, owner)
+	if err != nil {
+		return "", 0, err
+	}
+	if err = database.RecordDriveActivity(tx, owner, database.DriveFolderCreated, id, n, parent, 0); err != nil {
+		return "", 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", 0, err
+	}
+	return p, id, nil
+}
+func createDriveFolder(parent, name, owner string, admin bool, client *driveReadClient) (string, error) {
+	p, _, e := createDriveFolderWithID(parent, name, owner, admin, client)
+	return p, e
+}
+func createEmptyDriveFile(parent, name, mime, owner string, admin bool, client *driveReadClient) error {
+	unlock := database.AcquireFileInsertLock(owner, parent)
+	defer unlock()
+	tx, err := database.DB.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = checkDriveClientGrant(tx, client); err != nil {
+		return err
+	}
+	if err = checkDriveDestination(tx, parent, owner, admin); err != nil {
+		return err
+	}
+	n := database.GetUniqueFilename(tx, parent, name, false, 0, owner)
+	id, err := database.InsertAndGetID(tx, "INSERT INTO files (filename,path,size,mime_type,is_folder,owner) VALUES (?,?,0,?,0,?)", n, parent, mime, owner)
+	if err != nil {
+		return err
+	}
+	if err = database.RecordDriveActivity(tx, owner, database.DriveUpload, id, n, parent, 0); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
-	// Handle zero-size files gracefully (create empty DB row, no download)
-	if f.Size == 0 {
-		database.EnsureFoldersExist(targetPath, owner)
-		unlock := database.AcquireFileInsertLock(owner, targetPath)
-		finalName, skip := applyConflictMode(conflictMode, owner, targetPath, f.Name)
-		if skip {
-			unlock()
-			return nil
+type driveImportCounts struct{ Imported, Skipped, Failed, Folders int }
+
+func driveFinalResult(c driveImportCounts, total int, cancelled bool) (string, int, string) {
+	msg := fmt.Sprintf("Google Drive: %d imported · %d folders · %d skipped · %d failed", c.Imported, c.Folders, c.Skipped, c.Failed)
+	if cancelled {
+		pct := 0
+		if total > 0 {
+			pct = (c.Folders + c.Imported + c.Skipped + c.Failed) * 100 / total
+			if pct > 99 {
+				pct = 99
+			}
 		}
-		// File rỗng ghi thẳng vào DB (không qua uploader) nên phải tự dọn bản cũ.
-		// An toàn vì không có bước tải nào có thể thất bại ở giữa.
-		if conflictMode == "overwrite" {
-			var oldID int
-			if e := database.RODB.Get(&oldID,
-				"SELECT id FROM files WHERE path = ? AND filename = ? AND owner = ? AND deleted_at IS NULL LIMIT 1",
-				targetPath, finalName, owner); e == nil {
-				if derr := deleteFileRecordByID(oldID); derr != nil {
-					log.Printf("[GDrive] overwrite(empty): xoá bản cũ id=%d thất bại: %v", oldID, derr)
-					finalName = database.GetUniqueFilename(database.RODB, targetPath, f.Name, false, 0, owner)
+		return "cancelled", pct, msg
+	}
+	handled := c.Imported + c.Folders + c.Skipped + c.Failed
+	if total <= 0 || handled != total {
+		pct := 0
+		if total > 0 {
+			pct = max(0, min(99, handled*100/total))
+		}
+		return "error", pct, msg + " · incomplete import"
+	}
+	if c.Failed > 0 || c.Skipped > 0 {
+		return "error", 100, msg
+	}
+	return "done", 100, msg
+}
+func driveDestinationIdentity(q database.Queryer, p, owner string, admin bool) (int64, error) {
+	if err := checkDriveDestination(q, p, owner, admin); err != nil {
+		return 0, err
+	}
+	if !needsFolderLookup(p, owner, admin) {
+		return 0, nil
+	}
+	var id int64
+	err := q.Get(&id, "SELECT id FROM files WHERE path=? AND filename=? AND owner=? AND is_folder=1 AND deleted_at IS NULL LIMIT 1", path.Dir(p), path.Base(p), owner)
+	return id, err
+}
+
+// Revalidate the exact actual directory represented by this caller-owned import task.
+func (h *Handler) handleGoogleTaskDestination(c *gin.Context, taskID string) {
+	owner, admin := c.GetString("username"), c.GetBool("is_admin")
+	if owner == "" {
+		c.JSON(401, gin.H{"error": "unauthorized"})
+		return
+	}
+	id, e := uuid.Parse(taskID)
+	if e != nil || id.String() != taskID {
+		c.JSON(400, gin.H{"error": "invalid_task_id"})
+		return
+	}
+	task := tgclient.GetTask(taskID)
+	if task == nil || task.Owner != owner || task.GoogleImport == nil {
+		c.JSON(404, gin.H{"error": "task_not_found"})
+		return
+	}
+	meta := task.GoogleImport
+	if !meta.DestinationReady || meta.DestinationPath == "" {
+		c.JSON(409, gin.H{"error": "drive_destination_not_ready"})
+		return
+	}
+	dest, e := driveDestinationPath(meta.DestinationPath, owner, admin)
+	if e != nil {
+		sendDriveDestinationError(c, e)
+		return
+	}
+	tx, e := database.RODB.Beginx()
+	if e != nil {
+		c.JSON(500, gin.H{"error": "drive_destination_list_failed"})
+		return
+	}
+	defer tx.Rollback()
+	folderID, e := driveDestinationIdentity(tx, dest, owner, admin)
+	if e != nil || folderID != meta.DestinationFolderID {
+		c.JSON(404, gin.H{"error": "folder_not_found"})
+		return
+	}
+	if tx.Commit() != nil {
+		c.JSON(500, gin.H{"error": "drive_destination_list_failed"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, gin.H{"path": unmapPath(dest, owner, admin)})
+}
+func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFunc, client *driveReadClient, ref driveRef, task, dest, owner string, admin bool, conflict string) {
+	defer cancel()
+	defer func() { <-driveImportSlots }()
+	defer func() { tgclient.TaskMutex.Lock(); delete(tgclient.TaskCancels, task); tgclient.TaskMutex.Unlock() }()
+	plan, e := client.plan(ctx, ref, maxGDriveEntries)
+	if e != nil {
+		state := "error"
+		if ctx.Err() != nil {
+			state = "cancelled"
+		}
+		tgclient.UpdateGoogleImportTask(task, owner, state, "Google Drive: listing failed ("+e.Error()+")", ws.GoogleImportProgress{Finished: true})
+		return
+	}
+	counts := driveImportCounts{Skipped: plan.Skipped}
+	total := len(plan.Files) + len(plan.Folders) + plan.Skipped
+	meta := ws.GoogleImportProgress{PlanReady: true, SourceName: plan.Name, SourceKind: plan.Kind, PlannedItems: total, PlannedFiles: len(plan.Files), PlannedFolders: len(plan.Folders), KnownBytes: plan.Bytes, UnknownSizes: plan.Unknown}
+	publish := func(status, msg string, finished bool) {
+		meta.ImportedFiles = counts.Imported
+		meta.CreatedFolders = counts.Folders
+		meta.SkippedItems = counts.Skipped
+		meta.FailedItems = counts.Failed
+		meta.Finished = finished
+		tgclient.UpdateGoogleImportTask(task, owner, status, msg, meta)
+	}
+	setDestination := func(p string, id int64) {
+		meta.DestinationReady = true
+		meta.DestinationPath = unmapPath(p, owner, admin)
+		meta.DestinationFolderID = id
+	}
+	if plan.Kind == "file" && len(plan.Files) > 0 {
+		id, err := driveDestinationIdentity(database.RODB, dest, owner, admin)
+		if err != nil {
+			counts.Failed += len(plan.Files)
+			publish("error", "Google Drive: destination unavailable", true)
+			return
+		}
+		setDestination(dest, id)
+	}
+	publish("processing", "Google Drive: importing", false)
+	dirs := map[string]string{"": dest}
+	var transferred int64
+	grantChanged := false
+	for _, folder := range plan.Folders {
+		if checkDriveClientGrant(database.RODB, client) != nil {
+			grantChanged = true
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if parent, ok := dirs[folder.Parent]; ok {
+			p, id, err := createDriveFolderWithID(parent, folder.Name, owner, admin, client)
+			if err == nil {
+				dirs[folder.Rel] = p
+				counts.Folders++
+				if folder.Parent == "" && plan.Kind == "folder" {
+					setDestination(p, id)
 				}
+			} else {
+				counts.Failed++
 			}
-		}
-		mimeType := f.MimeType
-		if mimeType == "" {
-			mimeType = "application/octet-stream"
-		}
-		_, err := database.InsertAndGetID(database.DB,
-			"INSERT INTO files (filename, path, size, mime_type, is_folder, owner) VALUES (?, ?, 0, ?, 0, ?)",
-			finalName, targetPath, mimeType, owner)
-		unlock()
-		return err
-	}
-
-	downloadURL := fmt.Sprintf("%s/%s?alt=media&supportsAllDrives=true", driveAPIBase, f.ID)
-	if accessToken == "" {
-		downloadURL += "&key=" + apiKey
-	}
-
-	// BUG3: Stream to temp file then upload (uploader requires seekable file path).
-	// ProcessRemoteUploadSync exists but doesn't accept a filename override —
-	// it extracts from URL/Content-Disposition, which fails for Drive URLs.
-	// So we keep the temp-file approach with proper cleanup.
-	tempDir := h.cfg.TempDir
-	if tempDir == "" {
-		tempDir = os.TempDir()
-	}
-	tempFile, err := os.CreateTemp(tempDir, "gdrive_*_"+sanitizeFilename(f.Name))
-	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
-	}
-	tempPath := tempFile.Name()
-	defer os.Remove(tempPath)
-
-	resp, err := doDriveDownload(ctx, downloadURL, apiKey, accessToken)
-	if err != nil {
-		tempFile.Close()
-		return err
-	}
-
-	// Phân biệt trang "Virus scan warning" với file .html HỢP LỆ.
-	// File .html thật cũng có Content-Type: text/html, nên KHÔNG thể chỉ dựa
-	// vào content-type. Dấu hiệu nhận biết interstitial: tiêu đề
-	// "Google Drive - Virus scan warning" hoặc có form drive.usercontent.google.com.
-	contentType := resp.Header.Get("Content-Type")
-	if isDriveInterstitial(resp, contentType, f) {
-		resp.Body.Close()
-
-		// (1) acknowledgeAbuse=true — chỉ hiệu lực nếu là chủ file / organizer
-		abuseURL := downloadURL
-		if strings.Contains(abuseURL, "?") {
-			abuseURL += "&acknowledgeAbuse=true"
 		} else {
-			abuseURL += "?acknowledgeAbuse=true"
+			counts.Failed++
 		}
-		if r2, err := doDriveDownload(ctx, abuseURL, apiKey, accessToken); err == nil {
-			if !isDriveInterstitial(r2, r2.Header.Get("Content-Type"), f) {
-				resp = r2
-				goto downloadOK
-			}
-			log.Printf("[GDrive] acknowledgeAbuse did not help for %s", f.Name)
-			r2.Body.Close()
-		} else {
-			log.Printf("[GDrive] acknowledgeAbuse retry failed for %s: %v", f.Name, err)
-		}
-
-		// (2) Parse trang interstitial để lấy form action + token thật
-		if r3, err := h.downloadViaInterstitial(ctx, downloadURL, apiKey, accessToken); err == nil {
-			if !isDriveInterstitial(r3, r3.Header.Get("Content-Type"), f) {
-				resp = r3
-				goto downloadOK
-			}
-			r3.Body.Close()
-		} else {
-			log.Printf("[GDrive] interstitial fallback failed for %s: %v", f.Name, err)
-		}
-
-		return fmt.Errorf("virus scan interstitial — cannot download (fileID=%s, file may need manual download from Drive)", f.ID)
+		publish("processing", "Google Drive: importing", false)
 	}
-
-downloadOK:
-	defer resp.Body.Close()
-
-	written, err := io.Copy(tempFile, resp.Body)
-	tempFile.Close()
-	if err != nil {
-		return fmt.Errorf("download body: %w", err)
-	}
-	if written == 0 {
-		return fmt.Errorf("downloaded 0 bytes")
-	}
-
-	mimeType := f.MimeType
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	_, _, err = tgclient.ProcessCompleteUploadSync(ctx, tempPath, f.Name, targetPath, mimeType, taskID, h.cfg, conflictMode == "overwrite", owner)
-	return err
-}
-
-// isDriveInterstitial xác định response có phải trang "Virus scan warning"
-// của Google hay không. KHÔNG thể chỉ dựa vào Content-Type==text/html vì
-// file .html hợp lệ cũng trả về text/html.
-//
-// Nếu là interstitial, body đã bị đọc một phần và thay bằng reader mới
-// chứa toàn bộ nội dung cũ (để tầng sau vẫn dùng được nếu cần).
-func isDriveInterstitial(resp *http.Response, contentType string, f gdriveFile) bool {
-	if !strings.Contains(contentType, "text/html") {
-		return false
-	}
-	// File được đặt tên .html/.htm thì text/html là bình thường.
-	name := strings.ToLower(f.Name)
-	if f.MimeType == "text/html" || strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm") {
-		return false
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	rest, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	all := append(body, rest...)
-	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(all))
-	if err != nil {
-		return false
-	}
-	s := string(body)
-	return strings.Contains(s, "Virus scan warning") ||
-		strings.Contains(s, "uc-download-link") ||
-		strings.Contains(s, "drive.usercontent.google.com/download")
-}
-
-// downloadViaInterstitial xử lý trang "Virus scan warning" của Google Drive.
-// Trang đó chứa một <form> trỏ tới URL tải thật kèm token. Ta parse lấy
-// action + các input rồi GET lại.
-// Hỗ trợ cả 2 dạng: form trong drive.google.com/uc và drive.usercontent.google.com.
-func (h *Handler) downloadViaInterstitial(ctx context.Context, srcURL, apiKey, accessToken string) (*http.Response, error) {
-	resp, err := doDriveDownload(ctx, srcURL, apiKey, accessToken)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if !isDriveInterstitial(resp, resp.Header.Get("Content-Type"), gdriveFile{}) {
-		return resp, nil
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read interstitial: %w", err)
-	}
-	html := string(body)
-
-	// Lấy <form ... action="URL" ...> (form chứa nút Download anyway)
-	formRe := regexp.MustCompile(`(?is)<form[^>]*action="([^"]+)"`)
-	m := formRe.FindStringSubmatch(html)
-	if len(m) < 2 {
-		return nil, fmt.Errorf("interstitial: no form action found")
-	}
-	action := htmlUnescape(m[1])
-	if strings.HasPrefix(action, "/") {
-		action = "https://drive.usercontent.google.com" + action
-	}
-
-	// Thu thập mọi <input name=".." value=".."> trong form
-	parts := url.Values{}
-	inputRe := regexp.MustCompile(`(?is)<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"`)
-	for _, im := range inputRe.FindAllStringSubmatch(html, -1) {
-		parts.Set(htmlUnescape(im[1]), htmlUnescape(im[2]))
-	}
-	// Google luôn cần id + export + confirm; bổ sung nếu thiếu.
-	if parts.Get("id") == "" {
-		if fm := regexp.MustCompile(`/d/([a-zA-Z0-9_-]{10,})`).FindStringSubmatch(srcURL); len(fm) > 1 {
-			parts.Set("id", fm[1])
-		} else if fm := regexp.MustCompile(`/files/([a-zA-Z0-9_-]{10,})`).FindStringSubmatch(srcURL); len(fm) > 1 {
-			parts.Set("id", fm[1])
-		}
-	}
-	if parts.Get("export") == "" {
-		parts.Set("export", "download")
-	}
-	if parts.Get("confirm") == "" {
-		parts.Set("confirm", "t")
-	}
-
-	sep := "?"
-	if strings.Contains(action, "?") {
-		sep = "&"
-	}
-	finalURL := action + sep + parts.Encode()
-	log.Printf("[GDrive] interstitial resolved -> %s", finalURL[:minInt(len(finalURL), 160)])
-
-	resp2, err := doDriveDownload(ctx, finalURL, apiKey, accessToken)
-	if err != nil {
-		return nil, fmt.Errorf("interstitial download: %w", err)
-	}
-	return resp2, nil
-}
-
-func htmlUnescape(s string) string {
-	r := strings.NewReplacer("&amp;", "&", "&#39;", "'", "&quot;", "\"", "&lt;", "<", "&gt;", ">")
-	return r.Replace(s)
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func doDriveDownload(ctx context.Context, url, apiKey, accessToken string) (*http.Response, error) {
-	token := accessToken
-	if token != "" {
-		if fresh := getValidAccessToken(); fresh != "" {
-			token = fresh
-		}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	client := &http.Client{Timeout: 30 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("download: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusUnauthorized && accessToken != "" {
-		resp.Body.Close()
-		if fresh := getValidAccessToken(); fresh != "" {
-			token = fresh
-		}
-		req2, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-		if err != nil {
-			return nil, fmt.Errorf("create retry request: %w", err)
-		}
-		req2.Header.Set("Authorization", "Bearer "+token)
-		resp2, err := client.Do(req2)
-		if err != nil {
-			return nil, fmt.Errorf("retry download: %w", err)
-		}
-		if resp2.StatusCode == http.StatusForbidden || resp2.StatusCode == http.StatusTooManyRequests {
-			resp2.Body.Close()
-			time.Sleep(5 * time.Second)
-			req3, _ := http.NewRequestWithContext(ctx, "GET", url+"&confirm=t", nil)
-			req3.Header.Set("Authorization", "Bearer "+token)
-			resp3, err := client.Do(req3)
-			if err != nil {
-				return nil, fmt.Errorf("retry download: %w", err)
-			}
-			if resp3.StatusCode != http.StatusOK {
-				resp3.Body.Close()
-				return nil, fmt.Errorf("download failed HTTP %d after retry", resp3.StatusCode)
-			}
-			return resp3, nil
-		}
-		if resp2.StatusCode != http.StatusOK {
-			resp2.Body.Close()
-			return nil, fmt.Errorf("download failed HTTP %d after 401 retry", resp2.StatusCode)
-		}
-		return resp2, nil
-	}
-
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		resp.Body.Close()
-		time.Sleep(5 * time.Second)
-		req2, _ := http.NewRequestWithContext(ctx, "GET", url+"&confirm=t", nil)
-		if token != "" {
-			req2.Header.Set("Authorization", "Bearer "+token)
-		}
-		resp2, err := client.Do(req2)
-		if err != nil {
-			return nil, fmt.Errorf("retry download: %w", err)
-		}
-		if resp2.StatusCode != http.StatusOK {
-			resp2.Body.Close()
-			return nil, fmt.Errorf("download failed HTTP %d after retry", resp2.StatusCode)
-		}
-		return resp2, nil
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("download failed HTTP %d", resp.StatusCode)
-	}
-
-	return resp, nil
-}
-
-// getDriveFileName fetches the name of a Drive file/folder by ID.
-func getDriveFileName(ctx context.Context, apiKey, accessToken, fileID string) string {
-	token := accessToken
-	if token != "" {
-		if fresh := getValidAccessToken(); fresh != "" {
-			token = fresh
-		}
-	}
-
-	url := fmt.Sprintf("%s/%s?fields=name&supportsAllDrives=true", driveAPIBase, fileID)
-	if token == "" {
-		url += "&key=" + apiKey
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return ""
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-	var out struct {
-		Name string `json:"name"`
-	}
-	json.NewDecoder(resp.Body).Decode(&out)
-	return out.Name
-}
-
-func listDriveFilesRecursive(ctx context.Context, apiKey, accessToken, folderID, parentPath string, depth int) ([]gdriveFile, []string, []string, error) {
-	if depth > maxGDriveDepth {
-		return nil, nil, nil, fmt.Errorf("max recursion depth %d exceeded", maxGDriveDepth)
-	}
-
-	var files []gdriveFile
-	var folders []string
-	var skipped []string
-	pageToken := ""
-	retries := 0
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, nil, nil, ctx.Err()
-		default:
-		}
-
-		q := fmt.Sprintf("'%s' in parents and trashed=false", folderID)
-		fields := "files(id,name,mimeType,size),nextPageToken"
-		listURL := fmt.Sprintf("%s?q=%s&fields=%s&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true", driveAPIBase, encodeQuery(q), fields)
-		if accessToken != "" {
-			// OAuth: no key param, use Authorization header
-		} else {
-			listURL += "&key=" + apiKey
-		}
-		if pageToken != "" {
-			listURL += "&pageToken=" + pageToken
-		}
-
-		req, err := http.NewRequestWithContext(ctx, "GET", listURL, nil)
-		if err != nil {
-			log.Printf("[GDrive] list request error: %v", err)
+	for _, f := range plan.Files {
+		if grantChanged || checkDriveClientGrant(database.RODB, client) != nil {
+			grantChanged = true
 			break
 		}
-		if accessToken != "" {
-			token := getValidAccessToken()
-			if token == "" {
-				token = accessToken
-			}
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-
-		client := &http.Client{Timeout: 30 * time.Second}
-		resp, err := client.Do(req)
-		if err != nil {
-			log.Printf("[GDrive] list HTTP error: %v", err)
+		if ctx.Err() != nil {
 			break
 		}
-
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			resp.Body.Close()
-			retries++
-			if retries > 5 {
-				log.Printf("[GDrive] rate limit: giving up after retries")
-				break
-			}
-			delay := time.Duration(1<<uint(retries-1)) * time.Second
-			jitter := time.Duration(rand.Int63n(int64(delay) / 2))
-			time.Sleep(delay + jitter)
+		parent, ok := dirs[f.Parent]
+		if !ok || checkDriveDestination(database.RODB, parent, owner, admin) != nil {
+			counts.Failed++
+			publish("processing", "Google Drive: importing", false)
 			continue
 		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			log.Printf("[GDrive] list HTTP %d", resp.StatusCode)
-			break
-		}
-		retries = 0
-
-		var listResp gdriveListResp
-		if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
-			resp.Body.Close()
-			log.Printf("[GDrive] list JSON decode error: %v", err)
-			break
-		}
-		resp.Body.Close()
-
-		fileLimitReached := false
-		for _, item := range listResp.Files {
-			if gdriveDebug {
-				log.Printf("[GDrive] API item: name=%q mime=%q size=%s parentPath=%q depth=%d", item.Name, item.MimeType, item.Size, parentPath, depth)
-			}
-
-			if item.MimeType == "application/vnd.google-apps.folder" {
-				// FOLDERS always enumerated — never cut short by file limit
-				safeName := sanitizePathSegment(item.Name)
-				subPath := parentPath
-				if subPath == "" {
-					subPath = safeName
-				} else {
-					subPath = subPath + "/" + safeName
-				}
-				// Record every folder encountered (including empty ones) BEFORE recursing
-				folders = append(folders, subPath)
-				subFiles, subFolders, subSkipped, err := listDriveFilesRecursive(ctx, apiKey, accessToken, item.ID, subPath, depth+1)
-				if err != nil {
-					skipped = append(skipped, item.Name+"/ (error: "+err.Error()+")")
-					continue
-				}
-				files = append(files, subFiles...)
-				folders = append(folders, subFolders...)
-				skipped = append(skipped, subSkipped...)
-			} else if strings.HasPrefix(item.MimeType, googleNativeMime) {
-				skipped = append(skipped, item.Name)
+		if conflict == "skip" {
+			var existing int
+			err := database.RODB.Get(&existing, "SELECT id FROM files WHERE path=? AND filename=? AND owner=? AND deleted_at IS NULL LIMIT 1", parent, f.Name, owner)
+			if err == nil {
+				counts.Skipped++
+				publish("processing", "Google Drive: importing", false)
 				continue
-			} else {
-				// FILES capped at maxGDriveFiles — skip collecting more but keep enumerating siblings
-				if len(files) >= maxGDriveFiles {
-					if !fileLimitReached {
-						log.Printf("[GDrive] file limit reached: collected %d files, remaining files skipped", len(files))
-						skipped = append(skipped, "MAX_FILES_REACHED")
-						fileLimitReached = true
-					}
-					continue
-				}
-				size := int64(0)
-				fmt.Sscanf(item.Size, "%d", &size)
-				files = append(files, gdriveFile{
-					ID:           item.ID,
-					Name:         sanitizePathSegment(item.Name),
-					MimeType:     item.MimeType,
-					Size:         size,
-					RelativePath: parentPath,
-				})
+			}
+			if err != sql.ErrNoRows {
+				counts.Failed++
+				publish("processing", "Google Drive: importing", false)
+				continue
 			}
 		}
-
-		pageToken = listResp.NextPageToken
-		if pageToken == "" {
-			break
+		pathname, n, err := client.download(ctx, f, h.cfg.TempDir, maxGDriveJobBytes-transferred)
+		transferred += n
+		if err != nil {
+			counts.Failed++
+			publish("processing", "Google Drive: importing", false)
+			continue
 		}
-	}
-
-	return files, folders, skipped, nil
-}
-
-// sortFoldersByDepth sorts folder relative paths by depth (fewest "/" first)
-// so parent folders are created before children.
-func sortFoldersByDepth(folders []string) {
-	sort.Slice(folders, func(i, j int) bool {
-		depthI := strings.Count(folders[i], "/")
-		depthJ := strings.Count(folders[j], "/")
-		if depthI != depthJ {
-			return depthI < depthJ
+		err = func() error {
+			defer os.Remove(pathname)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if e := checkDriveClientGrant(database.RODB, client); e != nil {
+				return e
+			}
+			if n == 0 {
+				return createEmptyDriveFile(parent, f.Name, f.MIME, owner, admin, client)
+			}
+			_, _, e := tgclient.ProcessFileRequestUpload(ctx, pathname, f.Name, parent, f.MIME, "", h.cfg, owner, func(tx *database.WrappedTx) error {
+				if e := checkDriveClientGrant(tx, client); e != nil {
+					return e
+				}
+				return checkDriveDestination(tx, parent, owner, admin)
+			})
+			return e
+		}()
+		if err != nil {
+			counts.Failed++
+		} else {
+			counts.Imported++
 		}
-		return folders[i] < folders[j]
-	})
+		publish("processing", "Google Drive: importing", false)
+	}
+	status, _, msg := driveFinalResult(counts, total, ctx.Err() != nil)
+	if ctx.Err() == nil && (grantChanged || checkDriveClientGrant(database.RODB, client) != nil) {
+		status = "error"
+		msg += " · authorization changed; remaining items not imported"
+	}
+	publish(status, msg, true)
 }
-
-func encodeQuery(q string) string {
-	r := strings.NewReplacer("'", "%27", " ", "+")
-	return r.Replace(q)
-}
-
-func sanitizePathSegment(name string) string {
-	name = strings.ReplaceAll(name, "/", "／")
-	name = strings.ReplaceAll(name, "\\", "＼")
-	return name
-}
-
-func sanitizeFilename(name string) string {
-	re := regexp.MustCompile(`[^a-zA-Z0-9._-]`)
-	return re.ReplaceAllString(name, "_")
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n-3] + "..."
-}
-
-func authMode(accessToken, apiKey string) string {
-	if accessToken != "" {
-		return "oauth"
-	}
-	if apiKey != "" {
-		return "api_key"
-	}
-	return "none"
-}
-
-// getValidAccessToken returns a valid access token, refreshing if expired.
-// Returns "" if OAuth is not configured.
-func getValidAccessToken() string {
-	tokenMu.Lock()
-	defer tokenMu.Unlock()
-
-	accessToken := database.GetSetting("gdrive_oauth_access_token")
-	refreshToken := database.GetSetting("gdrive_oauth_refresh_token")
-	if refreshToken == "" {
-		return ""
-	}
-
-	expiryStr := database.GetSetting("gdrive_oauth_token_expiry")
-	if expiryStr != "" {
-		expiry, err := time.Parse(time.RFC3339, expiryStr)
-		if err == nil && time.Now().Add(60*time.Second).Before(expiry) {
-			return accessToken
-		}
-	}
-
-	// Token expired or missing — refresh
-	clientID := database.GetSetting("gdrive_oauth_client_id")
-	clientSecret := database.GetSetting("gdrive_oauth_client_secret")
-	if clientID == "" || clientSecret == "" {
-		return ""
-	}
-
-	data := fmt.Sprintf("client_id=%s&client_secret=%s&refresh_token=%s&grant_type=refresh_token",
-		clientID, clientSecret, refreshToken)
-
-	resp, err := http.Post("https://oauth2.googleapis.com/token", "application/x-www-form-urlencoded", strings.NewReader(data))
-	if err != nil {
-		log.Printf("[GDrive] OAuth token refresh failed: %v", err)
-		return ""
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		log.Printf("[GDrive] OAuth token refresh HTTP %d: %s", resp.StatusCode, string(body))
-		return ""
-	}
-
-	var tokenResp struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-		TokenType   string `json:"token_type"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		log.Printf("[GDrive] OAuth token refresh decode error: %v", err)
-		return ""
-	}
-
-	if tokenResp.AccessToken == "" {
-		log.Printf("[GDrive] OAuth token refresh returned empty access_token")
-		return ""
-	}
-
-	expiry := time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
-	database.SetSetting("gdrive_oauth_access_token", tokenResp.AccessToken)
-	database.SetSetting("gdrive_oauth_token_expiry", expiry)
-
-	log.Printf("[GDrive] OAuth token refreshed, expires in %ds", tokenResp.ExpiresIn)
-	return tokenResp.AccessToken
-}
-
-func (h *Handler) handleGDriveOAuthStart(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+func (h *Handler) handleDriveBrowse(c *gin.Context, req driveImportRequest) {
+	user, admin := c.GetString("username"), c.GetBool("is_admin")
+	mode, e := selectGDriveMode(req.AuthMode, user, privateDriveOwner(), admin, false, drivePrivateConnected(user, admin))
+	if req.AuthMode != "private" || e != nil || mode != "private" {
+		c.JSON(403, gin.H{"error": "gdrive_private_not_available"})
 		return
 	}
-
-	clientID := database.GetSetting("gdrive_oauth_client_id")
-	clientSecret := database.GetSetting("gdrive_oauth_client_secret")
-	redirectURI := database.GetSetting("gdrive_oauth_redirect_uri")
-	if clientID == "" || clientSecret == "" || redirectURI == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "gdrive_oauth_not_configured"})
+	select {
+	case drivePreviewSlots <- struct{}{}:
+		defer func() { <-drivePreviewSlots }()
+	default:
+		c.JSON(429, gin.H{"error": "drive_busy"})
 		return
 	}
-
-	state := uuid.New().String()
-	database.SetSetting("gdrive_oauth_state", state)
-
-	authURL := fmt.Sprintf(
-		"https://accounts.google.com/o/oauth2/v2/auth?client_id=%s&redirect_uri=%s&response_type=code&scope=%s&access_type=offline&prompt=consent&state=%s",
-		clientID, redirectURI, "https://www.googleapis.com/auth/drive.readonly", state,
-	)
-
-	c.Redirect(http.StatusTemporaryRedirect, authURL)
-}
-
-func (h *Handler) handleGDriveOAuthCallback(c *gin.Context) {
-	code := c.Query("code")
-	state := c.Query("state")
-	if code == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing_code"})
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	grantID := privateDriveGrantID()
+	client := newDriveReadClient("", func(ctx context.Context) string { return getValidDriveAccessToken(ctx, user, grantID) })
+	client.grantID = grantID
+	client.grantOwner = user
+	if checkDriveClientGrant(database.RODB, client) != nil {
+		c.JSON(403, gin.H{"error": "gdrive_private_not_available"})
 		return
 	}
-
-	storedState := database.GetSetting("gdrive_oauth_state")
-	if storedState == "" || storedState != state {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_state"})
+	page, e := client.browse(ctx, req.BrowseFolder, req.BrowsePage)
+	if e != nil {
+		c.JSON(400, gin.H{"error": "drive_browse_failed", "reason": e.Error()})
 		return
 	}
-	database.SetSetting("gdrive_oauth_state", "")
-
-	clientID := database.GetSetting("gdrive_oauth_client_id")
-	clientSecret := database.GetSetting("gdrive_oauth_client_secret")
-	redirectURI := database.GetSetting("gdrive_oauth_redirect_uri")
-
-	data := fmt.Sprintf("code=%s&client_id=%s&client_secret=%s&redirect_uri=%s&grant_type=authorization_code",
-		code, clientID, clientSecret, redirectURI)
-
-	resp, err := http.Post("https://oauth2.googleapis.com/token", "application/x-www-form-urlencoded", strings.NewReader(data))
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "token_exchange_failed"})
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		log.Printf("[GDrive] OAuth token exchange HTTP %d: %s", resp.StatusCode, string(body))
-		c.JSON(http.StatusBadGateway, gin.H{"error": "token_exchange_failed"})
-		return
-	}
-
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int    `json:"expires_in"`
-		TokenType    string `json:"token_type"`
-		Scope        string `json:"scope"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "token_decode_failed"})
-		return
-	}
-
-	database.SetSetting("gdrive_oauth_access_token", tokenResp.AccessToken)
-	database.SetSetting("gdrive_oauth_token_expiry", time.Now().Add(time.Duration(tokenResp.ExpiresIn)*time.Second).Format(time.RFC3339))
-	if tokenResp.RefreshToken != "" {
-		database.SetSetting("gdrive_oauth_refresh_token", tokenResp.RefreshToken)
-	}
-
-	log.Printf("[GDrive] OAuth connected, expires in %ds", tokenResp.ExpiresIn)
-	c.Redirect(http.StatusTemporaryRedirect, "/")
-}
-
-func (h *Handler) handleGDriveOAuthStatus(c *gin.Context) {
-	refreshToken := database.GetSetting("gdrive_oauth_refresh_token")
-	clientID := database.GetSetting("gdrive_oauth_client_id")
-	clientSecret := database.GetSetting("gdrive_oauth_client_secret")
-	redirectURI := database.GetSetting("gdrive_oauth_redirect_uri")
-
-	c.JSON(http.StatusOK, gin.H{
-		"connected":       refreshToken != "",
-		"client_id":       clientID != "",
-		"client_secret":   clientSecret != "",
-		"redirect_uri":    redirectURI != "",
-		"config_complete": clientID != "" && clientSecret != "" && redirectURI != "",
-	})
-}
-
-func (h *Handler) handleGDriveOAuthDisconnect(c *gin.Context) {
-	if !c.GetBool("is_admin") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
-
-	database.SetSetting("gdrive_oauth_access_token", "")
-	database.SetSetting("gdrive_oauth_refresh_token", "")
-	database.SetSetting("gdrive_oauth_token_expiry", "")
-	database.SetSetting("gdrive_oauth_state", "")
-
-	c.JSON(http.StatusOK, gin.H{"status": "disconnected"})
+	c.JSON(200, page)
 }

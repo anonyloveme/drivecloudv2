@@ -1,114 +1,116 @@
 /**
- * sharePublicApi — API module cho public share page.
- * KHÔNG dùng shared apiClient (không cần CSRF/session).
- * Dùng plain fetch vì đây là public endpoint.
+ * Read-only public share endpoints. Never use owner APIs or the authenticated
+ * app client here; the token and the optional share-specific cookie define scope.
  */
-
-const BASE = ''
-
 export interface SharedFile {
   id: number
   filename: string
-  path: string
   size: number
   created_at: string
   is_folder: boolean
   mime_type?: string | null
-  has_thumb?: boolean
+  has_thumb: boolean
 }
 
 export interface SharedFolderFiles {
-  name?: string
+  name: string
   files: SharedFile[]
   total_size: number
 }
 
-export interface SingleFileMeta {
+export interface ShareMeta {
   filename: string
   size: number
   mimeType: string | null
+  isFolder: boolean
+  hasThumb: boolean
 }
 
-/** GET /s/:token/api/files?path= — danh sách file trong shared folder */
-export async function fetchSharedFolderFiles(
-  token: string,
-  path: string = '/',
-): Promise<SharedFolderFiles> {
-  const resp = await fetch(`${BASE}/s/${token}/api/files?path=${encodeURIComponent(path)}`, {
-    credentials: 'same-origin',
-  })
-  if (resp.status === 401) throw { status: 401, error: 'password_required' }
-  if (!resp.ok) throw { status: resp.status, error: 'not_found' }
-  return resp.json()
+export interface SharePublicError {
+  status: number
+  error: string
+}
+const root = (token: string) => '/s/' + encodeURIComponent(token)
+function publicError(status: number, error: string): SharePublicError { return { status, error } }
+
+async function readResponse<T>(response: Response): Promise<T> {
+  if (response.status === 401) throw publicError(401, 'password_required')
+  if (!response.ok) throw publicError(response.status, 'share_unavailable')
+  try { return await response.json() as T }
+  catch { throw publicError(0, 'invalid_response') }
 }
 
-/**
- * GET /s/:token/meta — lấy metadata JSON cho single file share.
- */
-export async function getSingleFileShareMeta(token: string): Promise<SingleFileMeta> {
-  const resp = await fetch(`${BASE}/s/${token}/meta`, {
-    credentials: 'same-origin',
-  })
-  if (resp.status === 401) throw { status: 401, error: 'password_required' }
-  if (resp.status === 403) throw { status: 403, error: 'password_required' }
-  if (!resp.ok) throw { status: resp.status, error: 'not_found' }
+function nonnegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
 
-  const data = (await resp.json()) as {
-    filename?: string
-    size?: number
-    mime_type?: string | null
+/** Whitelist safe public fields; no owner, raw path, local thumb path, or internal IDs. */
+export function normalizeSharedFile(value: unknown): SharedFile {
+  if (!value || typeof value !== 'object') throw publicError(0, 'invalid_response')
+  const file = value as Partial<SharedFile>
+  if (typeof file.id !== 'number' || !Number.isSafeInteger(file.id) || file.id <= 0 ||
+      typeof file.filename !== 'string' || !file.filename ||
+      typeof file.is_folder !== 'boolean' || !nonnegative(file.size)) {
+    throw publicError(0, 'invalid_response')
   }
-
   return {
-    filename: data.filename || 'Shared File',
-    size: data.size ?? 0,
-    mimeType: data.mime_type ?? null,
+    id: file.id,
+    filename: file.filename,
+    size: file.size,
+    created_at: typeof file.created_at === 'string' ? file.created_at : '',
+    is_folder: file.is_folder,
+    mime_type: typeof file.mime_type === 'string' ? file.mime_type : null,
+    has_thumb: file.has_thumb === true,
   }
 }
 
-/** POST /s/:token/verify — xác thực password cho shared link */
-export async function verifySharePassword(
-  token: string,
-  password: string,
-): Promise<{ status: string }> {
-  const fd = new URLSearchParams()
-  fd.set('password', password)
-  const resp = await fetch(`${BASE}/s/${token}/verify`, {
-    method: 'POST',
-    body: fd,
-    credentials: 'same-origin',
+/** GET /s/:token/meta for both files and folders. Always branch on metadata first. */
+export async function getShareMeta(token: string, signal?: AbortSignal): Promise<ShareMeta> {
+  const response = await fetch(root(token) + '/meta', {
+    credentials: 'same-origin', cache: 'no-store', signal,
   })
-  if (resp.status === 401) throw { status: 401, error: 'incorrect_password' }
-  if (!resp.ok) throw { status: resp.status, error: 'verify_failed' }
-  return resp.json()
+  const data = await readResponse<{ filename?: unknown; size?: unknown; mime_type?: unknown; is_folder?: unknown; has_thumb?: unknown }>(response)
+  if (!data || typeof data.filename !== 'string' || !data.filename ||
+      typeof data.is_folder !== 'boolean' || !nonnegative(data.size)) throw publicError(0, 'invalid_response')
+  return {
+    filename: data.filename,
+    size: data.size,
+    mimeType: typeof data.mime_type === 'string' ? data.mime_type : null,
+    isFolder: data.is_folder,
+    hasThumb: data.has_thumb === true,
+  }
 }
 
-/** URL helpers cho public share */
-export function shareDownloadUrl(token: string): string {
-  return `/s/${token}/download`
+/** GET the listing for a virtual path relative to this share's root. */
+export async function fetchSharedFolderFiles(token: string, path = '/', signal?: AbortSignal): Promise<SharedFolderFiles> {
+  const response = await fetch(root(token) + '/api/files?path=' + encodeURIComponent(path), {
+    credentials: 'same-origin', cache: 'no-store', signal,
+  })
+  const data = await readResponse<{ name?: unknown; files?: unknown; total_size?: unknown }>(response)
+  if (!data || !nonnegative(data.total_size) ||
+      (data.files != null && !Array.isArray(data.files))) throw publicError(0, 'invalid_response')
+  return {
+    name: typeof data.name === 'string' ? data.name : '',
+    files: (Array.isArray(data.files) ? data.files : []).map(normalizeSharedFile),
+    total_size: data.total_size,
+  }
 }
 
-export function shareStreamUrl(token: string): string {
-  return `/s/${token}/stream`
+export async function verifySharePassword(token: string, password: string, signal?: AbortSignal): Promise<{ status: string }> {
+  const form = new URLSearchParams()
+  form.set('password', password)
+  const response = await fetch(root(token) + '/verify', {
+    method: 'POST', body: form, credentials: 'same-origin', cache: 'no-store', signal,
+  })
+  if (response.status === 401) throw publicError(401, 'incorrect_password')
+  return readResponse<{ status: string }>(response)
 }
-
-export function shareThumbUrl(token: string): string {
-  return `/s/${token}/thumb`
+export function shareDownloadUrl(token: string) { return root(token) + '/download' }
+export function shareStreamUrl(token: string) { return root(token) + '/stream' }
+export function shareThumbUrl(token: string) { return root(token) + '/thumb' }
+export function shareFolderDownloadUrl(token: string, path?: string) {
+  return root(token) + '/zip' + (path && path !== '/' ? '?path=' + encodeURIComponent(path) : '')
 }
-
-export function shareFolderDownloadUrl(token: string, path?: string): string {
-  const qs = path ? `?path=${encodeURIComponent(path)}` : ''
-  return `/s/${token}/zip${qs}`
-}
-
-export function shareFileDownloadUrl(token: string, fileId: number): string {
-  return `/s/${token}/file/${fileId}/dl`
-}
-
-export function shareFileStreamUrl(token: string, fileId: number): string {
-  return `/s/${token}/file/${fileId}/stream`
-}
-
-export function shareFileThumbUrl(token: string, fileId: number): string {
-  return `/s/${token}/file/${fileId}/thumb`
-}
+export function shareFileDownloadUrl(token: string, fileId: number) { return root(token) + '/file/' + fileId + '/dl' }
+export function shareFileStreamUrl(token: string, fileId: number) { return root(token) + '/file/' + fileId + '/stream' }
+export function shareFileThumbUrl(token: string, fileId: number) { return root(token) + '/file/' + fileId + '/thumb' }

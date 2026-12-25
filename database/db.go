@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
 
+	"telecloud/migration"
 	"telecloud/utils"
 )
 
@@ -146,7 +148,7 @@ func InitDB(driver, dbPath, dbDSN string) error {
 	switch driverName {
 	case "sqlite":
 		// Add PRAGMA settings to improve concurrency and prevent SQLITE_BUSY errors.
-		dsn := fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)", dbPath)
+		dsn := fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)", dbPath)
 
 		// Initialize Write Pool (MaxOpenConns=1)
 		rawRWDB, err = sqlx.Connect("sqlite", dsn)
@@ -167,7 +169,8 @@ func InitDB(driver, dbPath, dbDSN string) error {
 		RODB = &WrappedDB{rawRODB}
 
 		DB = RWDB // Alias for existing code
-		schema = sqliteSchema
+		// Versioned SQLite transaction, no destructive bootstrap/dedup.
+		return migration.ApplySQLite(context.Background(), rawRWDB.DB)
 	case "mysql":
 		if dbDSN == "" {
 			return fmt.Errorf("DATABASE_DSN must be set when DATABASE_DRIVER=mysql")
@@ -201,6 +204,45 @@ func InitDB(driver, dbPath, dbDSN string) error {
 	if err := execSchema(schema); err != nil {
 		return fmt.Errorf("failed to create schema: %v", err)
 	}
+	if err := initDriveHomeSchema(); err != nil {
+		return err
+	}
+	// Additive V2 outbox: overwrite cleanup is recorded in the same metadata
+	// transaction, so a failed remote deletion or process exit cannot lose it.
+	if _, err := DB.Exec(`CREATE TABLE IF NOT EXISTS upload_cleanup_queue (
+		job_id VARCHAR(36) NOT NULL,
+		storage_scope VARCHAR(64) NOT NULL,
+		message_id BIGINT NOT NULL,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (job_id, message_id)
+	)`); err != nil {
+		return fmt.Errorf("failed to create overwrite cleanup queue: %w", err)
+	}
+
+	// Upload-only links are independent from ordinary read/download shares.
+	if _, err := DB.Exec(`CREATE TABLE IF NOT EXISTS file_requests (
+		token VARCHAR(64) PRIMARY KEY,
+		folder_id BIGINT NOT NULL,
+		owner VARCHAR(191) NOT NULL,
+		folder_path TEXT NOT NULL,
+		password_hash VARCHAR(100) NOT NULL,
+		expires_unix BIGINT NOT NULL,
+		used_bytes BIGINT NOT NULL DEFAULT 0,
+		max_bytes BIGINT NOT NULL,
+		max_file_bytes BIGINT NOT NULL,
+		revoked INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		return fmt.Errorf("failed to create file requests: %w", err)
+	}
+
+	// Bound metadata amplification independently of byte quota; additive
+	// table so existing file request links retain their byte accounting.
+	if _, err := DB.Exec(`CREATE TABLE IF NOT EXISTS file_request_attempts (
+	  token VARCHAR(64) PRIMARY KEY,
+	  attempts BIGINT NOT NULL DEFAULT 0
+	)`); err != nil {
+		return fmt.Errorf("failed to create file request attempts: %w", err)
+	}
 
 	switch driverName {
 	case "mysql":
@@ -210,21 +252,6 @@ func InitDB(driver, dbPath, dbDSN string) error {
 	case "postgres":
 		if err := migratePostgres(); err != nil {
 			return err
-		}
-	default:
-		if err := migrateSQLite(); err != nil {
-			return err
-		}
-		// Ensure old unique index is gone before backfill (it might exist from previous versions)
-		DB.Exec("DROP INDEX IF EXISTS idx_files_path_filename_owner")
-		if err := backfillOwners(); err != nil {
-			return err
-		}
-		// Deduplicate files to avoid "UNIQUE constraint failed" when creating the index
-		DB.Exec("DELETE FROM files WHERE id NOT IN (SELECT MIN(id) FROM files GROUP BY path, filename, owner)")
-		// Create unique index for active files only (SQLite 3.8.0+)
-		if _, err := DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_active_files ON files (path, filename, owner) WHERE deleted_at IS NULL"); err != nil {
-			return fmt.Errorf("failed to create unique index: %v", err)
 		}
 	}
 	return nil
@@ -597,50 +624,7 @@ const postgresSchema = `
 	CREATE INDEX IF NOT EXISTS idx_file_parts_file_id ON file_parts(file_id);
 `
 
-func migrateSQLite() error {
-	// Migration for existing DBs
-	DB.Exec("ALTER TABLE sessions ADD COLUMN username TEXT DEFAULT ''")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN api_key TEXT")
-	DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_child_accounts_api_key ON child_accounts(api_key)")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN webdav_enabled INTEGER DEFAULT 1")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN api_enabled INTEGER DEFAULT 1")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN force_password_change INTEGER DEFAULT 0")
-	DB.Exec("ALTER TABLE passkeys ADD COLUMN backup_eligible BOOLEAN DEFAULT 0")
-	DB.Exec("ALTER TABLE passkeys ADD COLUMN backup_state BOOLEAN DEFAULT 0")
-	DB.Exec("ALTER TABLE passkeys ADD COLUMN name TEXT")
-	DB.Exec("ALTER TABLE files ADD COLUMN owner TEXT DEFAULT ''")
-	DB.Exec("CREATE TABLE IF NOT EXISTS user_settings (username TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (username, key))")
-
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN s3_access_key TEXT")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN s3_secret_key TEXT")
-	DB.Exec("ALTER TABLE child_accounts ADD COLUMN s3_enabled INTEGER DEFAULT 1")
-	DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_child_accounts_s3_key ON child_accounts(s3_access_key)")
-
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_files_path ON files(path)")
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_files_filename ON files(filename)")
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_files_owner_path ON files(owner, path, filename)")
-	DB.Exec("CREATE TABLE IF NOT EXISTS tg_sessions (session_id TEXT PRIMARY KEY, data BLOB NOT NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
-	DB.Exec("ALTER TABLE upload_tasks ADD COLUMN overwrite BOOLEAN DEFAULT 0")
-	DB.Exec("ALTER TABLE files ADD COLUMN deleted_at DATETIME")
-	DB.Exec("ALTER TABLE files ADD COLUMN share_password TEXT")
-	DB.Exec("ALTER TABLE files ADD COLUMN share_views INTEGER DEFAULT 0")
-	DB.Exec("ALTER TABLE files ADD COLUMN share_downloads INTEGER DEFAULT 0")
-	// Hạn dùng của link chia sẻ. NULL = không hết hạn (giữ tương thích DB cũ).
-	DB.Exec("ALTER TABLE files ADD COLUMN share_expires_at DATETIME")
-	// Sessions get an explicit expiry column so we can stop trusting tokens
-	// older than 30 days, even if the cookie was somehow retained.
-	DB.Exec("ALTER TABLE sessions ADD COLUMN expires_at DATETIME")
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)")
-	// Backfill: assume any pre-existing row has 30 days from its created_at.
-	DB.Exec("UPDATE sessions SET expires_at = datetime(created_at, '+30 days') WHERE expires_at IS NULL")
-	// New share-session table (used by password-protected share links).
-	DB.Exec("CREATE TABLE IF NOT EXISTS share_sessions (token TEXT PRIMARY KEY, share_token TEXT NOT NULL, expires_at DATETIME NOT NULL)")
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_share_sessions_share ON share_sessions(share_token)")
-	DB.Exec("CREATE INDEX IF NOT EXISTS idx_share_sessions_expires ON share_sessions(expires_at)")
-	// Ensure foreign keys are enabled
-	DB.Exec("PRAGMA foreign_keys = ON")
-	return nil
-}
+// SQLite schema migration now lives in the immutable versioned migration package.
 
 func execSchema(schema string) error {
 	for _, statement := range strings.Split(schema, ";") {

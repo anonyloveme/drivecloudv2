@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
-	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,24 +17,11 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-var (
-	locationCache = make(map[int]*cachedLocation)
-	cacheMutex    sync.RWMutex
-)
-
 func init() {
-	// Dọn dẹp location cache expired mỗi 30 phút
 	go func() {
 		ticker := time.NewTicker(30 * time.Minute)
-		for range ticker.C {
-			now := time.Now()
-			cacheMutex.Lock()
-			for k, v := range locationCache {
-				if now.After(v.expiresAt) {
-					delete(locationCache, k)
-				}
-			}
-			cacheMutex.Unlock()
+		for now := range ticker.C {
+			ordinaryLocations.expire(now)
 		}
 	}()
 }
@@ -45,12 +33,14 @@ type cachedLocation struct {
 }
 
 type tgFileReader struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	api    *tg.Client
-	loc    tg.InputFileLocationClass
-	size   int64
-	offset int64
+	ctx             context.Context
+	cancel          context.CancelFunc
+	api             *tg.Client
+	loc             tg.InputFileLocationClass
+	scope           *ordinaryReadScope
+	archiveIdentity ArchiveCacheIdentity
+	size            int64
+	offset          int64
 
 	// Current chunk (served synchronously)
 	chunkData   []byte
@@ -70,6 +60,12 @@ func (r *tgFileReader) Close() error {
 }
 
 func (r *tgFileReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if !r.scope.still() {
+		return 0, errOrdinaryScopeChanged
+	}
 	if r.offset >= r.size {
 		return 0, io.EOF
 	}
@@ -107,9 +103,17 @@ func (r *tgFileReader) Read(p []byte) (int, error) {
 		}
 	}
 
-	// Copy data to caller's buffer
+	// A group/account change cannot cause even a previously prefetched buffer
+	// to be returned by a stale reader after its scope has been invalidated.
+	if !r.scope.still() {
+		return 0, errOrdinaryScopeChanged
+	}
 	inChunkOffset := r.offset - r.chunkOffset
 	n := copy(p, r.chunkData[inChunkOffset:])
+	if !r.scope.still() {
+		clear(p[:n])
+		return 0, errOrdinaryScopeChanged
+	}
 	r.offset += int64(n)
 
 	// Trigger prefetch for the NEXT chunk when we reach the midpoint of current chunk.
@@ -148,7 +152,10 @@ func (r *tgFileReader) triggerPrefetch(offset int64, limit int64) {
 		defer func() { <-r.prefetchSem }()
 
 		// Use a different bot than the one used for sync fallback
-		fetchAPI := GetAPI()
+		fetchAPI := r.scope.nextAPI()
+		if fetchAPI == nil {
+			return
+		}
 		data, err := r.fetchChunk(fetchAPI, offset, limit)
 		if err != nil {
 			return
@@ -161,6 +168,9 @@ func (r *tgFileReader) triggerPrefetch(offset int64, limit int64) {
 }
 
 func (r *tgFileReader) fetchChunk(api *tg.Client, offset int64, limit int64) ([]byte, error) {
+	if !r.scope.still() || !r.scope.contains(api) {
+		return nil, errOrdinaryScopeChanged
+	}
 	req := &tg.UploadGetFileRequest{
 		Precise:  true,
 		Location: r.loc,
@@ -171,7 +181,13 @@ func (r *tgFileReader) fetchChunk(api *tg.Client, offset int64, limit int64) ([]
 	var res tg.UploadFileClass
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
+		if !r.scope.still() {
+			return nil, errOrdinaryScopeChanged
+		}
 		res, err = api.UploadGetFile(r.ctx, req)
+		if !r.scope.still() {
+			return nil, errOrdinaryScopeChanged
+		}
 		if err == nil {
 			// Check for incomplete reads (less bytes than requested limit and not EOF)
 			if fileObj, ok := res.(*tg.UploadFile); ok {
@@ -233,6 +249,9 @@ func (r *tgFileReader) fetchChunk(api *tg.Client, offset int64, limit int64) ([]
 }
 
 func (r *tgFileReader) Seek(offset int64, whence int) (int64, error) {
+	if !r.scope.still() {
+		return 0, errOrdinaryScopeChanged
+	}
 	var newOffset int64
 	switch whence {
 	case io.SeekStart:
@@ -260,99 +279,207 @@ func (r *tgFileReader) Seek(offset int64, whence int) (int64, error) {
 	return r.offset, nil
 }
 
-func ServeTelegramFile(c *http.Request, w http.ResponseWriter, file database.File, cfg *config.Config) error {
-	ctx := c.Context()
+// StreamContentType describes the stored container. Relabeling Matroska as
+// MP4/WebM cannot transcode its bytes or make unsupported codecs playable.
+func StreamContentType(file database.File) string {
+	if file.MimeType != nil {
+		if value, params, err := mime.ParseMediaType(*file.MimeType); err == nil && strings.Contains(value, "/") && value != "application/octet-stream" {
+			if formatted := mime.FormatMediaType(value, params); formatted != "" {
+				return formatted
+			}
+		}
+	}
+	switch strings.ToLower(filepath.Ext(file.Filename)) {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".avi":
+		return "video/x-msvideo"
+	case ".mov":
+		return "video/quicktime"
+	case ".flv":
+		return "video/x-flv"
+	case ".wmv":
+		return "video/x-ms-wmv"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".ogg", ".opus":
+		return "audio/ogg"
+	case ".wav":
+		return "audio/wav"
+	case ".flac":
+		return "audio/flac"
+	case ".aac":
+		return "audio/aac"
+	case ".m4a":
+		return "audio/mp4"
+	case ".wma":
+		return "audio/x-ms-wma"
+	case ".pdf":
+		return "application/pdf"
+	case ".epub":
+		return "application/epub+zip"
+	}
+	if value := mime.TypeByExtension(filepath.Ext(file.Filename)); value != "" {
+		return value
+	}
+	return "application/octet-stream"
+}
 
-	reader, err := GetTelegramFileReader(ctx, file, cfg)
+// Do not publish a 200/206 until the first body write succeeds in obtaining
+// bytes from the storage reader. A later interruption can still terminate a
+// response already committed: its status cannot be retroactively changed.
+type mediaResponseWriter struct {
+	http.ResponseWriter
+	status    int
+	committed bool
+}
+
+func (w *mediaResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+func (w *mediaResponseWriter) commit() {
+	if !w.committed {
+		w.committed = true
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		w.ResponseWriter.WriteHeader(w.status)
+	}
+}
+func (w *mediaResponseWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.commit()
+	return w.ResponseWriter.Write(p)
+}
+
+type mediaReadObserver struct {
+	io.ReadSeeker
+	readError error
+}
+
+func (r *mediaReadObserver) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	if err != nil {
+		r.readError = err
+	}
+	return n, err
+}
+
+func ServeTelegramFile(c *http.Request, w http.ResponseWriter, file database.File, cfg *config.Config) error {
+	// In particular, do not construct a lazy multipart reader against a
+	// disconnected Telegram client and end up panicking during its first Read.
+	if cfg == nil || !IsSystemReady() || !IsRunning() || !IsAuthorized() {
+		return fmt.Errorf("media_storage_unavailable")
+	}
+	reader, err := GetTelegramFileReader(c.Context(), file, cfg)
 	if err != nil {
 		return err
 	}
-
-	// Allow browser/player to seek and cache the stream
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	// Set Content-Type if not already set
-	if w.Header().Get("Content-Type") == "" && file.MimeType != nil {
-		mime := *file.MimeType
-		// Fallback for common types if stored as octet-stream
-		lowerName := strings.ToLower(file.Filename)
-		if mime == "application/octet-stream" {
-			if strings.HasSuffix(lowerName, ".pdf") {
-				mime = "application/pdf"
-			} else if strings.HasSuffix(lowerName, ".epub") {
-				mime = "application/epub+zip"
-			}
-		}
-		// Special handling for MKV to ensure browser compatibility (especially Safari)
-		if strings.HasSuffix(lowerName, ".mkv") {
-			mime = "video/mp4"
-		}
-		w.Header().Set("Content-Type", mime)
-	}
-
-	// Set Content-Disposition only if not already set (e.g., by router for attachment)
-	if w.Header().Get("Content-Disposition") == "" {
-		// Use proper RFC 6266 encoding for filename to support non-ASCII characters and quotes
-		// filename*=UTF-8''... is the standard for modern browsers
-		encodedName := url.PathEscape(file.Filename)
-		// We still provide the quoted filename for legacy browsers
-		safeName := strings.ReplaceAll(file.Filename, `"`, `\"`)
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"; filename*=UTF-8''%s`, safeName, encodedName))
-	}
-
 	defer reader.Close()
-	http.ServeContent(w, c, file.Filename, file.CreatedAt, reader)
+	return serveOpenedTelegramFile(c, w, file, reader)
+}
+
+func serveOpenedTelegramFile(c *http.Request, w http.ResponseWriter, file database.File, reader io.ReadSeeker) error {
+	w.Header().Set("Accept-Ranges", "bytes")
+	// Browser cache must never replay an authenticated response after switching
+	// accounts or revoking a share. Range/seek works without reusable caches.
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", StreamContentType(file))
+	}
+	if w.Header().Get("Content-Disposition") == "" {
+		disposition := mime.FormatMediaType("inline", map[string]string{"filename": file.Filename})
+		if disposition == "" {
+			disposition = "inline"
+		}
+		w.Header().Set("Content-Disposition", disposition)
+	}
+	deferred := &mediaResponseWriter{ResponseWriter: w}
+	observed := &mediaReadObserver{ReadSeeker: reader}
+	http.ServeContent(deferred, c, file.Filename, file.CreatedAt, observed)
+	if !deferred.committed && deferred.status >= 200 && deferred.status < 300 && observed.readError != nil {
+		// No body was served; discard pending success metadata. The HTTP
+		// handler can now return a truthful sanitized storage-unavailable status.
+		for _, name := range []string{"Content-Length", "Content-Range", "Content-Disposition", "Content-Type", "Last-Modified", "ETag"} {
+			w.Header().Del(name)
+		}
+		return fmt.Errorf("media_storage_read_failed")
+	}
+	deferred.commit()
 	return nil
 }
 
 func GetTelegramFileReader(ctx context.Context, file database.File, cfg *config.Config) (io.ReadSeekCloser, error) {
-	// Check if this file has multiple parts
-	parts, err := database.GetFileParts(file.ID)
-	if err == nil && len(parts) > 1 {
-		ctx, cancel := context.WithCancel(ctx)
-		return &multiPartReader{
-			ctx:    ctx,
-			cancel: cancel,
-			parts:  parts,
-			size:   file.Size,
-			cfg:    cfg,
-		}, nil
+	// All callers must already resolve an authorized owner/file. Do not reuse
+	// cache locations on behalf of an unowned or structurally invalid row.
+	if file.ID <= 0 || file.Owner == "" || file.IsFolder || file.Size < 0 {
+		return nil, fmt.Errorf("invalid_file_reference")
 	}
-
-	// Single part (or legacy file)
-	if file.MessageID == nil {
+	scope, e := bindOrdinaryReadScope(cfg)
+	if e != nil {
+		return nil, e
+	}
+	parts, e := database.GetFileParts(file.ID)
+	if e != nil {
+		return nil, e
+	}
+	if len(parts) > 1 {
+		// Validate the referenced parts, then pin them to the same immutable
+		// scope for this entire reader. Never rebind a later part to a new group.
+		var total int64
+		for i, part := range parts {
+			if part.FileID != file.ID || part.MessageID <= 0 || part.Size <= 0 || part.Size > file.Size-total || (i > 0 && part.PartIndex <= parts[i-1].PartIndex) {
+				return nil, fmt.Errorf("invalid_file_parts")
+			}
+			total += part.Size
+		}
+		if total != file.Size {
+			return nil, fmt.Errorf("invalid_file_parts")
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		return &multiPartReader{ctx: ctx, cancel: cancel, parts: parts, size: file.Size, scope: scope, archiveIdentity: archiveIdentityForFile(scope, file), owner: file.Owner, fileID: file.ID}, nil
+	}
+	if file.MessageID == nil || *file.MessageID <= 0 {
 		return nil, fmt.Errorf("file has no message ID")
 	}
-	return getSinglePartReader(ctx, *file.MessageID, file.Size, cfg)
+	return getSinglePartReader(ctx, *file.MessageID, file.Size, scope, file.ID, file.Owner)
 }
 
-var getSinglePartReader = func(ctx context.Context, msgID int, size int64, cfg *config.Config) (io.ReadSeekCloser, error) {
-	ctx, cancel := context.WithCancel(ctx)
-
-	// Check cache first
-	cacheMutex.RLock()
-	cached, ok := locationCache[msgID]
-	cacheMutex.RUnlock()
-
-	if ok && time.Now().Before(cached.expiresAt) {
-		return &tgFileReader{
-			ctx:            ctx,
-			cancel:         cancel,
-			api:            cached.api,
-			loc:            cached.loc,
-			size:           size,
-			prefetchChunks: make(map[int64][]byte),
-			prefetchSem:    make(chan struct{}, 1),
-		}, nil
+var getSinglePartReader = func(ctx context.Context, msgID int, size int64, scope *ordinaryReadScope, fileID int, owner string) (io.ReadSeekCloser, error) {
+	if !scope.still() || msgID <= 0 || size < 0 || fileID <= 0 || owner == "" {
+		return nil, errOrdinaryScopeChanged
 	}
-
-	// Helper function to resolve media from a specific API client
+	ctx, cancel := context.WithCancel(ctx)
+	key := ordinaryLocationKey{scope: scope.key, owner: owner, fileID: fileID, messageID: msgID, size: size}
+	if cached := ordinaryLocations.get(key, time.Now()); cached != nil && scope.contains(cached.api) && scope.still() {
+		return &tgFileReader{ctx: ctx, cancel: cancel, api: cached.api, loc: cached.loc, scope: scope, archiveIdentity: archiveIdentity(scope, owner, fileID, msgID, size), size: size, prefetchChunks: make(map[int64][]byte), prefetchSem: make(chan struct{}, 1)}, nil
+	}
+	// Resolve only the pinned configured peer, through a pinned client.
 	resolve := func(targetApi *tg.Client) (tg.InputFileLocationClass, error) {
-		peer, err := resolveLogGroup(ctx, targetApi, cfg.LogGroupID)
+		if !scope.still() || !scope.contains(targetApi) {
+			return nil, errOrdinaryScopeChanged
+		}
+		peer, err := resolveLogGroup(ctx, targetApi, scope.key.config.group)
 		if err != nil {
 			return nil, err
+		}
+		if !scope.still() || !scope.key.peer.matchesResolved(peer) {
+			return nil, errOrdinaryScopeChanged
 		}
 
 		var msgs tg.MessageClassArray
@@ -390,28 +517,28 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, cfg *
 			}
 		}
 
-		if len(msgs) == 0 {
-			return nil, fmt.Errorf("message not found")
+		if !scope.still() {
+			return nil, errOrdinaryScopeChanged
+		}
+		msg, err := exactOrdinaryReadMessage(msgs, scope.key.peer, msgID)
+		if err != nil {
+			return nil, err
 		}
 
-		msg, ok := msgs[0].(*tg.Message)
-		if !ok || msg.Media == nil {
-			// This often happens if the bot is not an admin in a group and privacy mode is on,
-			// or if the message ID is invalid for this session.
-			return nil, fmt.Errorf("message has no media")
-		}
-
-		if docMedia, ok := msg.Media.(*tg.MessageMediaDocument); ok {
+		if docMedia, ok := msg.Media.(*tg.MessageMediaDocument); ok && docMedia != nil {
 			doc, ok := docMedia.Document.(*tg.Document)
-			if !ok {
+			if !ok || doc == nil || doc.ID <= 0 {
 				return nil, fmt.Errorf("document is empty")
+			}
+			if doc.Size != size {
+				return nil, fmt.Errorf("document_size_mismatch")
 			}
 			return doc.AsInputDocumentFileLocation(), nil
 		}
 
-		if photoMedia, ok := msg.Media.(*tg.MessageMediaPhoto); ok {
+		if photoMedia, ok := msg.Media.(*tg.MessageMediaPhoto); ok && photoMedia != nil {
 			photo, ok := photoMedia.Photo.(*tg.Photo)
-			if !ok {
+			if !ok || photo == nil || photo.ID <= 0 {
 				return nil, fmt.Errorf("photo is empty")
 			}
 			// Find the best photo size available (largest w/h/size)
@@ -459,15 +586,19 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, cfg *
 		return nil, fmt.Errorf("media type not supported for download: %T", msg.Media)
 	}
 
-	api := GetAPI()
+	api := scope.nextAPI()
+	if api == nil {
+		cancel()
+		return nil, errOrdinaryScopeChanged
+	}
 	loc, err := resolve(api)
 
-	// Fallback to main client if the selected bot failed to find the message/media
-	if err != nil && api != Client.API() {
+	// Fallback only to the same verified scope's main client.
+	if err != nil && api != scope.mainAPI && scope.still() {
 		// Only retry for specific "not found" or "no media" errors which usually indicate permission issues in bot pool
 		errStr := err.Error()
 		if strings.Contains(errStr, "not found") || strings.Contains(errStr, "no media") {
-			mainApi := Client.API()
+			mainApi := scope.mainAPI
 			if locRetry, errRetry := resolve(mainApi); errRetry == nil {
 				api = mainApi
 				loc = locRetry
@@ -481,38 +612,41 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, cfg *
 		return nil, err
 	}
 
-	// Cache the location AND the API client for 1 hour
-	cacheMutex.Lock()
-	locationCache[msgID] = &cachedLocation{
-		loc:       loc,
-		api:       api,
-		expiresAt: time.Now().Add(1 * time.Hour),
+	// The active generation check and scoped cache insertion both reject a
+	// late response after stop/reconfigure, even if an old RPC completed.
+	if !scope.still() || !ordinaryLocations.put(key, &cachedLocation{loc: loc, api: api, expiresAt: time.Now().Add(time.Hour)}) {
+		cancel()
+		return nil, errOrdinaryScopeChanged
 	}
-	cacheMutex.Unlock()
 
 	reader := &tgFileReader{
-		ctx:            ctx,
-		cancel:         cancel,
-		api:            api,
-		loc:            loc,
-		size:           size,
-		prefetchChunks: make(map[int64][]byte),
-		prefetchSem:    make(chan struct{}, 1),
+		ctx:             ctx,
+		cancel:          cancel,
+		api:             api,
+		loc:             loc,
+		scope:           scope,
+		archiveIdentity: archiveIdentity(scope, owner, fileID, msgID, size),
+		size:            size,
+		prefetchChunks:  make(map[int64][]byte),
+		prefetchSem:     make(chan struct{}, 1),
 	}
 
 	return reader, nil
 }
 
 type multiPartReader struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	parts  []database.FilePart
-	size   int64
-	offset int64
-	cfg    *config.Config
+	ctx             context.Context
+	cancel          context.CancelFunc
+	parts           []database.FilePart
+	size            int64
+	offset          int64
+	scope           *ordinaryReadScope
+	archiveIdentity ArchiveCacheIdentity
+	owner           string
+	fileID          int
 
-	currentReader       io.ReadSeekCloser
-	currentIndex        int
+	currentReader        io.ReadSeekCloser
+	currentIndex         int
 	currentPartRemaining int64 // bytes left in current part before EOF
 
 	// Pre-initialized next part reader (avoids gap between parts)
@@ -526,7 +660,7 @@ func (r *multiPartReader) Close() error {
 	if r.currentReader != nil {
 		r.currentReader.Close()
 	}
-	
+
 	r.mu.Lock()
 	if r.nextReader != nil {
 		r.nextReader.Close()
@@ -543,6 +677,12 @@ func (r *multiPartReader) Close() error {
 }
 
 func (r *multiPartReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if !r.scope.still() {
+		return 0, errOrdinaryScopeChanged
+	}
 	if r.offset >= r.size {
 		return 0, io.EOF
 	}
@@ -571,7 +711,7 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 				for i, part := range r.parts {
 					if r.offset < partStart+part.Size {
 						r.currentIndex = i
-						reader, err := getSinglePartReader(r.ctx, part.MessageID, part.Size, r.cfg)
+						reader, err := getSinglePartReader(r.ctx, part.MessageID, part.Size, r.scope, r.fileID, r.owner)
 						if err != nil {
 							return 0, err
 						}
@@ -596,6 +736,10 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 
 		n, err := r.currentReader.Read(p)
 		if n > 0 {
+			if !r.scope.still() {
+				clear(p[:n])
+				return 0, errOrdinaryScopeChanged
+			}
 			r.offset += int64(n)
 			r.currentPartRemaining -= int64(n)
 
@@ -604,7 +748,7 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 			// location and prefetching its first chunk while we still have data to serve.
 			const prefetchThreshold = int64(2 * 1024 * 1024) // 2MB
 			nextIdx := r.currentIndex + 1
-			
+
 			r.mu.Lock()
 			shouldPrefetch := !r.nextInitialized && r.currentPartRemaining <= prefetchThreshold && nextIdx < len(r.parts)
 			if shouldPrefetch {
@@ -614,8 +758,8 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 				r.mu.Unlock()
 
 				go func() {
-					reader, err := getSinglePartReader(r.ctx, nextPart.MessageID, nextPart.Size, r.cfg)
-					
+					reader, err := getSinglePartReader(r.ctx, nextPart.MessageID, nextPart.Size, r.scope, r.fileID, r.owner)
+
 					r.mu.Lock()
 					defer r.mu.Unlock()
 
@@ -663,6 +807,9 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 }
 
 func (r *multiPartReader) Seek(offset int64, whence int) (int64, error) {
+	if !r.scope.still() {
+		return 0, errOrdinaryScopeChanged
+	}
 	var newOffset int64
 	switch whence {
 	case io.SeekStart:
@@ -686,7 +833,7 @@ func (r *multiPartReader) Seek(offset int64, whence int) (int64, error) {
 			r.currentReader.Close()
 			r.currentReader = nil
 		}
-		
+
 		r.mu.Lock()
 		if r.nextReader != nil {
 			r.nextReader.Close()

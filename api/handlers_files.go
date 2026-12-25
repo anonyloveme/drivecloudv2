@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -23,7 +24,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 )
 
 func (h *Handler) handleGetIndex(c *gin.Context) {
@@ -280,16 +280,48 @@ func (h *Handler) handlePostFolders(c *gin.Context) {
 		}
 	}
 
-	uniqueName := database.GetUniqueFilename(database.RODB, dbPath, name, true, 0, username)
-	_, err := database.DB.Exec("INSERT INTO files (filename, path, is_folder, owner) VALUES (?, ?, 1, ?)", uniqueName, dbPath, username)
+	tx, err := database.DB.Beginx()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "folder_create_failed"})
+		return
+	}
+	defer tx.Rollback()
+	uniqueName := database.GetUniqueFilename(tx, dbPath, name, true, 0, username)
+	if _, err := tx.Exec("INSERT INTO files (filename, path, is_folder, owner) VALUES (?, ?, ?, ?)", uniqueName, dbPath, true, username); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "folder_create_failed"})
+		return
+	}
+	if err := database.RecordDriveActivity(tx, username, database.DriveFolderCreated, 0, uniqueName, dbPath, 0); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "folder_create_failed"})
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "folder_create_failed"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
 
 func (h *Handler) handlePostUpload(c *gin.Context) {
+	// Generated-tool output is explicitly approved for the identity that was
+	// verified by its folder picker. This optional defense-in-depth header never
+	// authenticates a caller: compare to the server's authenticated principal,
+	// BEFORE parsing the multipart body. Legacy ordinary uploads omit it.
+	if values := c.Request.Header.Values("X-DriveCloud-Upload-Owner"); len(values) != 0 {
+		if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > 1024 {
+			c.JSON(http.StatusForbidden, gin.H{"error": "upload_owner_changed"})
+			return
+		}
+		expected, err := url.PathUnescape(values[0])
+		username := c.GetString("username")
+		if err != nil || username == "" || expected == "" || expected != username {
+			c.JSON(http.StatusForbidden, gin.H{"error": "upload_owner_changed"})
+			return
+		}
+	}
+	// Bound the multipart request including modest metadata overhead. The
+	// existing browser clients both send 50 MiB chunks.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadChunkSize+1024*1024)
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No file"})
@@ -298,10 +330,10 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 	defer file.Close()
 
 	filename := filepath.Base(c.PostForm("filename"))
-	path := c.PostForm("path")
+	uploadPath := c.PostForm("path")
 	username := c.GetString("username")
 	isAdmin := c.GetBool("is_admin")
-	dbPath := mapPath(path, username, isAdmin)
+	dbPath := mapPath(uploadPath, username, isAdmin)
 
 	if isAdmin && isChildAccountPath(dbPath) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "admin_forbidden_child_path"})
@@ -317,9 +349,27 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 		}
 	}
 
+	// A file's destination must be the caller's virtual root or a live folder.
+	// Otherwise failed directory creation silently produces an orphaned file.
+	if needsFolderLookup(dbPath, username, isAdmin) {
+		var exists int
+		if err := database.DB.Get(&exists, "SELECT COUNT(*) FROM files WHERE path = ? AND filename = ? AND is_folder = 1 AND owner = ? AND deleted_at IS NULL", path.Dir(dbPath), path.Base(dbPath), username); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_check_folder"})
+			return
+		}
+		if exists == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "folder_not_found"})
+			return
+		}
+	}
+
 	taskID := c.PostForm("task_id")
-	if taskID == "" || strings.Contains(taskID, "..") || strings.ContainsAny(taskID, "/\\") {
+	if !validUploadTaskID(taskID) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
+		return
+	}
+
+	if rejectLegacyUpload(c, taskID, username) {
 		return
 	}
 
@@ -327,9 +377,24 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 	// task owned by another account: otherwise anyone who learns an in-flight
 	// task ID could finish it with their own filename/path and receive the
 	// other user's bytes as a file in their own storage.
-	if existing := tgclient.GetTask(taskID); existing != nil && existing.Owner != "" && existing.Owner != username {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
+	if existing := tgclient.GetTask(taskID); existing != nil {
+		if existing.Owner != "" && existing.Owner != username {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+		// Retrying a request whose response was lost must not mutate the file
+		// being sent to Telegram or schedule a second upload of the same task.
+		switch existing.Status {
+		case "done":
+			c.JSON(http.StatusOK, gin.H{"status": "done", "file_id": existing.FileID})
+			return
+		case "telegram", "processing":
+			c.JSON(http.StatusOK, gin.H{"status": "processing_telegram"})
+			return
+		case "cancelled":
+			c.JSON(http.StatusConflict, gin.H{"error": "task_cancelled"})
+			return
+		}
 	}
 	var existingTaskOwner string
 	if err := database.RODB.Get(&existingTaskOwner, "SELECT owner FROM upload_tasks WHERE id = ?", taskID); err == nil && existingTaskOwner != username {
@@ -364,72 +429,136 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 		return
 	}
 
-	chunkSize, err := strconv.ParseInt(c.PostForm("chunk_size"), 10, 64)
-	if err != nil || chunkSize <= 0 {
-		chunkSize = 50 * 1024 * 1024 // Default fallback
-	}
-	offset := int64(chunkIndex) * int64(chunkSize)
-
-	totalSize, _ := strconv.ParseInt(c.PostForm("total_size"), 10, 64)
-	if totalSize <= 0 {
-		totalSize = int64(totalChunks) * int64(chunkSize) // Fallback estimation
-	}
-
-	val, loaded := chunkTrackerSync.LoadOrStore(taskID, &chunkState{
-		received: make(map[int]bool),
-	})
-	state := val.(*chunkState)
-
-	if !loaded {
-		// Task first loaded in memory in this session (e.g. after server restart or resume)
-		// Load existing chunks from DB to synchronise the state.
-		var dbChunks []int
-		err := database.RODB.Select(&dbChunks, "SELECT chunk_index FROM upload_chunks WHERE task_id = ?", taskID)
-		if err == nil {
-			state.Lock()
-			for _, chIdx := range dbChunks {
-				state.received[chIdx] = true
-			}
-			state.Unlock()
-		}
-	}
-
-	// Update temporary file path with taskID and safe filename
-	tempFilePath = filepath.Join(tempDir, taskID+"_"+safeFilename)
-
-	chunkData, err := io.ReadAll(file)
+	offset, chunkSize, totalSize, err := validateChunkGeometry(chunkIndex, totalChunks, c.PostForm("chunk_size"), c.PostForm("total_size"), header.Size)
 	if err != nil {
-		log.Printf("UPLOAD ERROR: Failed to read chunk: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_read_chunk"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	overwriteFlag := c.PostForm("overwrite") == "true"
-	database.DB.Exec(database.InsertIgnoreSQL("upload_tasks", "id, filename, owner, overwrite", "?, ?, ?, ?"), taskID, safeFilename, username, overwriteFlag)
-
-	out, err := os.OpenFile(tempFilePath, os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		log.Printf("UPLOAD ERROR: Failed to open temp file %s: %v", tempFilePath, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_open_temp_file"})
-		return
-	}
-	_, err = out.WriteAt(chunkData, offset)
-	out.Close()
-	if err != nil {
-		log.Printf("UPLOAD ERROR: Failed to write chunk to %s: %v", tempFilePath, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_write_chunk"})
-		return
-	}
-
-	_, err = database.DB.Exec(database.InsertIgnoreSQL("upload_chunks", "task_id, chunk_index", "?, ?"), taskID, chunkIndex)
-	if err != nil {
-		log.Printf("UPLOAD ERROR: Failed to record chunk in DB: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_record_chunk"})
-		return
-	}
-
+	val, _ := chunkTrackerSync.LoadOrStore(taskID, &chunkState{
+		received: make(map[int]bool),
+	})
+	state := val.(*chunkState)
+	// Serialize receipt recovery, writes, and finalization for this task.
+	// Different uploads keep their independent locks.
 	state.Lock()
-	state.received[chunkIndex] = true
+	defer state.Unlock()
+	if state.owner != "" && state.owner != username {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	// Cancellation is a tombstone on this task ID, not just a missing file.
+	if state.cancelled {
+		if state.owner != username {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		} else {
+			c.JSON(http.StatusConflict, gin.H{"error": "task_cancelled"})
+		}
+		return
+	}
+
+	if !state.initialized {
+		// Claim the task in the database first. The INSERT may be ignored if a
+		// persisted upload already owns this client-supplied ID.
+		if _, err := database.DB.Exec(database.InsertIgnoreSQL("upload_tasks", "id, filename, owner, overwrite", "?, ?, ?, ?"), taskID, safeFilename, username, overwriteFlag); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_create_upload_task"})
+			return
+		}
+		var record struct {
+			Owner     string `db:"owner"`
+			Filename  string `db:"filename"`
+			Overwrite bool   `db:"overwrite"`
+		}
+		if err := database.DB.Get(&record, "SELECT owner, filename, overwrite FROM upload_tasks WHERE id = ?", taskID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_read_upload_task"})
+			return
+		}
+		if record.Owner != username {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+		if record.Filename != safeFilename || record.Overwrite != overwriteFlag {
+			c.JSON(http.StatusConflict, gin.H{"error": "upload_metadata_mismatch"})
+			return
+		}
+		var dbChunks []int
+		if err := database.DB.Select(&dbChunks, "SELECT chunk_index FROM upload_chunks WHERE task_id = ?", taskID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_read_receipts"})
+			return
+		}
+		// Receipts alone do not prove the temp file survived a restart/cleanup.
+		if len(dbChunks) > 0 {
+			if _, err := os.Stat(tempFilePath); err != nil {
+				if !os.IsNotExist(err) {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_stat_temp_file"})
+					return
+				}
+				if _, err := database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskID); err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_clear_receipts"})
+					return
+				}
+				dbChunks = nil
+			}
+		}
+		for _, idx := range dbChunks {
+			if idx >= 0 && idx < totalChunks {
+				state.received[idx] = true
+			}
+		}
+		state.owner, state.filename, state.path = username, safeFilename, dbPath
+		state.chunkSize, state.totalSize, state.totalChunks = chunkSize, totalSize, totalChunks
+		state.overwrite, state.initialized = overwriteFlag, true
+	}
+	if state.owner != username {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	if state.filename != safeFilename || state.path != dbPath || state.chunkSize != chunkSize ||
+		state.totalSize != totalSize || state.totalChunks != totalChunks || state.overwrite != overwriteFlag {
+		c.JSON(http.StatusConflict, gin.H{"error": "upload_metadata_mismatch"})
+		return
+	}
+	if state.uploadStarted {
+		c.JSON(http.StatusOK, gin.H{"status": "processing_telegram"})
+		return
+	}
+
+	// Receipt is the commit point. A retried chunk is acknowledged without
+	// rewriting accepted bytes (which also makes retries idempotent).
+	if !state.received[chunkIndex] {
+		out, err := os.OpenFile(tempFilePath, os.O_CREATE|os.O_WRONLY, 0644)
+		if err != nil {
+			log.Printf("UPLOAD ERROR: Failed to open temp file %s: %v", tempFilePath, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_open_temp_file"})
+			return
+		}
+		// Stream into the selected offset; do not allocate another 50 MiB buffer
+		// per concurrent request. Header.Size is verified earlier.
+		_, err = io.CopyN(io.NewOffsetWriter(out, offset), file, header.Size)
+		// Write the bytes durably before persisting the receipt; a receipt must
+		// never claim a chunk which was lost in a crash.
+		if err == nil {
+			err = out.Sync()
+		}
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			log.Printf("UPLOAD ERROR: Failed to write chunk to %s: %v", tempFilePath, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_write_chunk"})
+			return
+		}
+
+		_, err = database.DB.Exec(database.InsertIgnoreSQL("upload_chunks", "task_id, chunk_index", "?, ?"), taskID, chunkIndex)
+		if err != nil {
+			log.Printf("UPLOAD ERROR: Failed to record chunk in DB: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_record_chunk"})
+			return
+		}
+
+		state.received[chunkIndex] = true
+	}
 
 	// ✅ OPTIMIZATION: Count chunks directly from memory map, eliminating hot-path SQLite SELECT COUNT(*) queries.
 	actualReceived := len(state.received)
@@ -442,15 +571,17 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 	serverPercent := int((float64(actualReceived) / float64(totalChunks)) * 100)
 	tgclient.UpdateTaskWithFile(taskID, "uploading_to_server", serverPercent, "pushing_to_server", "", username, totalSize, uploadedBytes)
 
-	// uploadStarted guards against double-trigger
-	isDone := actualReceived == totalChunks && !state.uploadStarted
+	// Keep the tracker and DB receipts until the background upload finishes;
+	// repeated final chunks must never write to the file being uploaded.
+	isDone := actualReceived == totalChunks
 	if isDone {
+		info, err := os.Stat(tempFilePath)
+		if err != nil || info.Size() != totalSize {
+			c.JSON(http.StatusConflict, gin.H{"error": "assembled_size_mismatch"})
+			return
+		}
 		state.uploadStarted = true
-		chunkTrackerSync.Delete(taskID)
-		database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskID)
-		database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskID)
 	}
-	state.Unlock()
 
 	if isDone {
 		tgclient.UpdateTask(taskID, "uploading_to_server", 100, "", username)
@@ -470,9 +601,23 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 
 		// Capture overwriteFlag from this request directly.
 		ov := overwriteFlag
+		// Register the context before starting the goroutine. Cancellation may
+		// arrive after the HTTP response but before the Telegram worker runs.
+		processingCtx, cancelProcessing := context.WithCancel(context.Background())
+		state.cancelProcessing = cancelProcessing
 		go func() {
-			defer os.Remove(tempFilePath)
-			tgclient.ProcessCompleteUpload(context.Background(), tempFilePath, filename, dbPath, mimeType, taskID, h.cfg, ov, username)
+			defer cancelProcessing()
+			defer func() {
+				state.Lock()
+				defer state.Unlock()
+				os.Remove(tempFilePath)
+				database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskID)
+				database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskID)
+				if !state.cancelled {
+					chunkTrackerSync.CompareAndDelete(taskID, state)
+				}
+			}()
+			h.processUpload(processingCtx, tempFilePath, filename, dbPath, mimeType, taskID, h.cfg, ov, username)
 		}()
 
 		c.JSON(http.StatusOK, gin.H{"status": "processing_telegram", "message": "pushing_to_tg"})
@@ -605,48 +750,115 @@ func (h *Handler) handlePostRemoteUploadCheck(c *gin.Context) {
 
 func (h *Handler) handleGetTasks(c *gin.Context) {
 	username := c.GetString("username")
+	known := make(map[string]struct{})
+	if raw := c.Query("known"); raw != "" {
+		// Only a small explicit set of known client IDs may recover terminal
+		// snapshots. Other consumers still receive the active-only listing.
+		if len(raw) > 32*129 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_ids"})
+			return
+		}
+		ids := strings.Split(raw, ",")
+		if len(ids) > 32 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_ids"})
+			return
+		}
+		for _, id := range ids {
+			if !validUploadTaskID(id) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_ids"})
+				return
+			}
+			known[id] = struct{}{}
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"tasks": tgclient.GetActiveTasks(username),
+		"tasks": tgclient.GetTasksForOwner(username, known),
 	})
 }
 
 func (h *Handler) handleCancelUpload(c *gin.Context) {
 	taskID := c.PostForm("task_id")
 	username := c.GetString("username")
+	if !validUploadTaskID(taskID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
+		return
+	}
 
-	if taskID != "" {
-		// Validate taskID format before any operation to prevent path traversal
-		if strings.Contains(taskID, "..") || strings.ContainsAny(taskID, "/\\") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
-			return
+	if rejectLegacyUpload(c, taskID, username) {
+		return
+	}
+
+	// Chunk tasks must use the same lock as the write/finalize path. Never
+	// unlink a file while a worker is consuming it; that goroutine owns cleanup.
+	stateValue, found := chunkTrackerSync.Load(taskID)
+	if !found {
+		// A receipt may survive a process restart without an in-memory state.
+		var record struct {
+			Owner    string `db:"owner"`
+			Filename string `db:"filename"`
 		}
-
-		if !tgclient.CancelTask(taskID, username) {
+		if err := database.DB.Get(&record, "SELECT owner, filename FROM upload_tasks WHERE id = ?", taskID); err == nil {
+			if record.Owner != username {
+				c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+				return
+			}
+			stateValue, _ = chunkTrackerSync.LoadOrStore(taskID, &chunkState{owner: record.Owner, filename: record.Filename, received: make(map[int]bool)})
+			found = true
+		}
+	}
+	if found {
+		state := stateValue.(*chunkState)
+		state.Lock()
+		defer state.Unlock()
+		if state.owner != "" && state.owner != username {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
 		}
-
-		// Cleanup files/folders starting with taskID_, ytdlp_taskID_, or torrent_taskID_
-		patterns := []string{
-			filepath.Join(h.cfg.TempDir, taskID+"_*"),
-			filepath.Join(h.cfg.TempDir, "ytdlp_"+taskID+"_*"),
-			filepath.Join(h.cfg.TempDir, "torrent_"+taskID),
+		if task := tgclient.GetTask(taskID); task != nil && task.Status == "done" {
+			c.JSON(http.StatusConflict, gin.H{"error": "task_already_done"})
+			return
 		}
-
-		for _, pattern := range patterns {
-			matches, err := filepath.Glob(pattern)
-			if err == nil {
-				for _, m := range matches {
-					os.RemoveAll(m)
-				}
+		alreadyCancelled := state.cancelled
+		if !alreadyCancelled && !tgclient.CancelTask(taskID, username) {
+			// No verified owner means no permission to cancel or unlink bytes.
+			// A request arriving before the owner claim may retry cancellation.
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+		state.owner = username
+		if state.filename == "" {
+			_ = database.DB.Get(&state.filename, "SELECT filename FROM upload_tasks WHERE id = ? AND owner = ?", taskID, username)
+		}
+		state.cancelled = true
+		if state.cancelProcessing != nil {
+			state.cancelProcessing()
+		}
+		if !state.uploadStarted {
+			// Exact, owned filename only. Glob-based prefix deletion can match
+			// another task's files and previously raced in-flight writes.
+			if state.filename != "" {
+				_ = os.Remove(filepath.Join(h.cfg.TempDir, taskID+"_"+filepath.Base(state.filename)))
 			}
+			database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskID)
+			database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskID)
 		}
-
-		chunkTrackerSync.Delete(taskID)
-		database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskID)
-		database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskID)
+		state.received = nil
+		// Preserve the tombstone long enough to reject late HTTP retries.
+		// CompareAndDelete ensures an unrelated replacement is never removed.
+		if !alreadyCancelled {
+			time.AfterFunc(time.Hour, func() { chunkTrackerSync.CompareAndDelete(taskID, state) })
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
+		return
 	}
 
+	// Remote workers own their temporary files and remove them when they stop.
+	// Never guess a filesystem path from a client-controlled remote task ID.
+	if !tgclient.CancelTask(taskID, username) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
 }
 
@@ -819,6 +1031,10 @@ func (h *Handler) handleDeleteFile(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
+	if item.DeletedAt != nil {
+		c.JSON(http.StatusOK, gin.H{"status": "moved_to_trash"})
+		return
+	}
 	now := time.Now()
 	if item.IsFolder {
 		oldPrefix := item.Path + "/" + item.Filename
@@ -830,9 +1046,21 @@ func (h *Handler) handleDeleteFile(c *gin.Context) {
 			return
 		}
 	}
-	if _, err := tx.Exec("UPDATE files SET deleted_at = ? WHERE id = ?", now, id); err != nil {
+	deleted, err := tx.Exec("UPDATE files SET deleted_at = ? WHERE id = ? AND owner = ? AND deleted_at IS NULL", now, id, username)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
 		return
+	}
+	affected, err := deleted.RowsAffected()
+	if err != nil || affected > 1 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
+		return
+	}
+	if affected == 1 {
+		if err := database.RecordDriveActivity(tx, username, database.DriveTrash, int64(id), item.Filename, item.Path, item.Size); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
+			return
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -958,7 +1186,16 @@ func (h *Handler) handleRestoreFile(c *gin.Context) {
 		}
 	}
 
-	if _, err := tx.Exec("UPDATE files SET deleted_at = NULL, filename = ? WHERE id = ?", newFilename, id); err != nil {
+	restored, err := tx.Exec("UPDATE files SET deleted_at = NULL, filename = ? WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL", newFilename, id, username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "restore_failed"})
+		return
+	}
+	if affected, err := restored.RowsAffected(); err != nil || affected != 1 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "restore_failed"})
+		return
+	}
+	if err := database.RecordDriveActivity(tx, username, database.DriveRestore, int64(id), newFilename, item.Path, item.Size); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "restore_failed"})
 		return
 	}
@@ -973,144 +1210,72 @@ func (h *Handler) handleRestoreFile(c *gin.Context) {
 
 func (h *Handler) handleEmptyTrash(c *gin.Context) {
 	username := c.GetString("username")
-
-	// Identify all items in trash for this user
-	var items []database.File
-	if err := database.RODB.Select(&items, "SELECT id, is_folder, thumb_path FROM files WHERE owner = ? AND deleted_at IS NOT NULL", username); err != nil {
+	var ids []int
+	if err := database.RODB.Select(&ids, "SELECT id FROM files WHERE owner=? AND deleted_at IS NOT NULL", username); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
 		return
 	}
-
-	if len(items) == 0 {
+	if len(ids) == 0 {
 		c.JSON(http.StatusOK, gin.H{"status": "trash_already_empty"})
 		return
 	}
-
-	var fileIDs []int
-	for _, item := range items {
-		fileIDs = append(fileIDs, item.ID)
-	}
-
-	// Identify messages to delete from Telegram
-	msgIDsToDelete, _ := database.GetOrphanedMessages(fileIDs)
-
-	// Delete thumbnails
-	for _, item := range items {
-		if item.ThumbPath != nil && *item.ThumbPath != "" {
-			var count int
-			database.RODB.Get(&count, "SELECT COUNT(*) FROM files WHERE thumb_path = ? AND id NOT IN ("+strings.Trim(strings.Join(strings.Fields(fmt.Sprint(fileIDs)), ","), "[]")+")", *item.ThumbPath)
-			if count == 0 {
-				os.Remove(*item.ThumbPath)
-			}
-		}
-	}
-
-	// Delete Telegram messages in background
-	if len(msgIDsToDelete) > 0 {
-		go tgclient.DeleteMessages(context.Background(), h.cfg, msgIDsToDelete)
-	}
-
-	// Delete from DB in a transaction
-	tx, err := database.DB.Beginx()
+	result, err := database.DeleteOwnedFileIDs(ids, username, true)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
+		if errors.Is(err, database.ErrMigrationReview) {
+			c.JSON(http.StatusConflict, gin.H{"error": "legacy_file_requires_review"})
+		} else {
+			c.JSON(http.StatusConflict, gin.H{"error": "trash_delete_failed"})
+		}
 		return
 	}
-	defer tx.Rollback()
-
-	query, args, err := sqlx.In("DELETE FROM files WHERE id IN (?)", fileIDs)
-	if err == nil {
-		query = tx.Rebind(query)
-		if _, err := tx.Exec(query, args...); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
-			return
+	h.cleanupCommittedDeletion(result)
+	c.JSON(http.StatusOK, gin.H{"status": "trash_emptied"})
+}
+func (h *Handler) cleanupCommittedDeletion(result database.CommittedDeletion) {
+	for _, p := range result.Thumbnails {
+		if database.ThumbnailStillUnreferenced(p) {
+			_ = os.Remove(p)
 		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
-		return
+	ids := database.FilterCommittedMessages(result.Messages)
+	if len(ids) > 0 {
+		if err := tgclient.DeleteMessages(context.Background(), h.cfg, ids); err != nil {
+			log.Print("[Trash] committed metadata; remote cleanup incomplete")
+		}
 	}
-
-	c.JSON(http.StatusOK, gin.H{"status": "trash_emptied"})
 }
 
 func (h *Handler) handlePermanentDeleteFile(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_id"})
 		return
 	}
-
 	var item database.File
 	username := c.GetString("username")
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE id = ? AND owner = ?", id, username); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+	if err = database.RODB.Get(&item, "SELECT * FROM files WHERE id=? AND owner=?", id, username); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-
-	var fileIDs []int
+	ids := []int{id}
 	if item.IsFolder {
-		oldPrefix := item.Path + "/" + item.Filename
-		if item.Path == "/" {
-			oldPrefix = "/" + item.Filename
+		children, e := database.FolderDescendantIDs(username, database.JoinPath(item.Path, item.Filename))
+		if e != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
+			return
 		}
-		database.RODB.Select(&fileIDs, "SELECT id FROM files WHERE (path = ? OR path LIKE ?) AND owner = ?", oldPrefix, oldPrefix+"/%", item.Owner)
+		ids = append(ids, children...)
 	}
-	fileIDs = append(fileIDs, id)
-
-	// Identify messages to delete from Telegram before removing files from DB
-	msgIDsToDelete, _ := database.GetOrphanedMessages(fileIDs)
-
-	// Delete thumbnails
-	if len(fileIDs) > 0 {
-		placeholders := make([]string, len(fileIDs))
-		args := make([]interface{}, len(fileIDs))
-		for i, id := range fileIDs {
-			placeholders[i] = "?"
-			args[i] = id
+	result, e := database.DeleteOwnedFileIDs(ids, username, false)
+	if e != nil {
+		if errors.Is(e, database.ErrMigrationReview) {
+			c.JSON(http.StatusConflict, gin.H{"error": "legacy_file_requires_review"})
+		} else {
+			c.JSON(http.StatusConflict, gin.H{"error": "permanent_delete_failed"})
 		}
-		var thumbsToDelete []string
-		database.RODB.Select(&thumbsToDelete, fmt.Sprintf(
-			`SELECT thumb_path FROM files WHERE id IN (%s) AND thumb_path IS NOT NULL
-			 AND (SELECT COUNT(*) FROM files f2 WHERE f2.thumb_path = files.thumb_path) = 1`,
-			strings.Join(placeholders, ","),
-		), args...)
-		for _, tp := range thumbsToDelete {
-			os.Remove(tp)
-		}
-	}
-
-	// Delete from DB in a transaction
-	tx, err := database.DB.Beginx()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
 		return
 	}
-	defer tx.Rollback()
-
-	if item.ShareToken != nil {
-		tx.Exec("DELETE FROM share_sessions WHERE share_token = ?", *item.ShareToken)
-	}
-	if item.IsFolder {
-		oldPrefix := item.Path + "/" + item.Filename
-		if item.Path == "/" {
-			oldPrefix = "/" + item.Filename
-		}
-		tx.Exec("DELETE FROM files WHERE (path = ? OR path LIKE ?) AND owner = ?", oldPrefix, oldPrefix+"/%", item.Owner)
-	}
-	tx.Exec("DELETE FROM files WHERE id = ?", id)
-
-	if err := tx.Commit(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
-		return
-	}
-
-	// Delete from Telegram
-	if len(msgIDsToDelete) > 0 {
-		tgclient.DeleteMessages(context.Background(), h.cfg, msgIDsToDelete)
-	}
-
+	h.cleanupCommittedDeletion(result)
 	c.JSON(http.StatusOK, gin.H{"status": "permanently_deleted"})
 }
 
@@ -1168,7 +1333,7 @@ func (h *Handler) handleRenameFile(c *gin.Context) {
 		}
 	}
 
-	_, err = tx.Exec("UPDATE files SET filename = ? WHERE id = ?", uniqueName, id)
+	_, err = tx.Exec("UPDATE files SET filename = ? WHERE id = ? AND owner = ?", uniqueName, id, username)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -1181,6 +1346,12 @@ func (h *Handler) handleRenameFile(c *gin.Context) {
 		}
 	}
 
+	if uniqueName != item.Filename {
+		if err := database.RecordDriveActivity(tx, username, database.DriveRename, int64(id), uniqueName, item.Path, 0); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "rename_failed"})
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to commit transaction"})
 		return
@@ -1204,24 +1375,11 @@ func (h *Handler) handleGetThumb(c *gin.Context) {
 }
 
 func (h *Handler) handleStreamFile(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.AbortWithStatus(http.StatusBadRequest)
-		return
-	}
-	var item database.File
-	username := c.GetString("username")
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE id = ? AND owner = ?", id, username); err != nil || item.IsFolder {
-		c.AbortWithStatus(http.StatusNotFound)
-		return
-	}
-
-	if err := tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg); err != nil {
-		fmt.Printf("[Stream] Error serving file %d: %v\n", id, err)
-	}
+	h.streamOwnedMedia(c, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleDownloadFile(c *gin.Context) {
+	ownerMediaHeaders(c)
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_id"})
@@ -1234,15 +1392,9 @@ func (h *Handler) handleDownloadFile(c *gin.Context) {
 		return
 	}
 
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, item.Filename))
-	if item.MimeType != nil {
-		c.Header("Content-Type", *item.MimeType)
-	}
+	c.Header("Content-Disposition", publicShareAttachment(item.Filename))
 	c.SetCookie("dl_started", "1", 15, "/", "", false, false)
-
-	if err := tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg); err != nil {
-		fmt.Println("Stream error:", err)
-	}
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleGetProgress(c *gin.Context) {
@@ -1265,16 +1417,33 @@ func (h *Handler) handleGetUploadCheck(c *gin.Context) {
 	username := c.GetString("username")
 
 	var task struct {
-		ID string `db:"id"`
+		ID       string `db:"id"`
+		Filename string `db:"filename"`
 	}
-	err := database.RODB.Get(&task, "SELECT id FROM upload_tasks WHERE id = ? AND owner = ?", taskID, username)
+	if !validUploadTaskID(taskID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
+		return
+	}
+	if rejectLegacyUpload(c, taskID, username) {
+		return
+	}
+
+	err := database.DB.Get(&task, "SELECT id, filename FROM upload_tasks WHERE id = ? AND owner = ?", taskID, username)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"chunks": []int{}})
 		return
 	}
 
-	var chunks []int
-	database.RODB.Select(&chunks, "SELECT chunk_index FROM upload_chunks WHERE task_id = ? ORDER BY chunk_index ASC", taskID)
+	// A stale receipt is not usable if the temporary file was cleaned up.
+	if _, err := os.Stat(filepath.Join(h.cfg.TempDir, taskID+"_"+filepath.Base(task.Filename))); err != nil {
+		c.JSON(http.StatusOK, gin.H{"chunks": []int{}})
+		return
+	}
+	chunks := []int{}
+	if err := database.DB.Select(&chunks, "SELECT chunk_index FROM upload_chunks WHERE task_id = ? ORDER BY chunk_index ASC", taskID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_read_receipts"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"chunks": chunks})
 }
 
@@ -1619,6 +1788,10 @@ func (h *Handler) handleDeletePublicTaskAPI(c *gin.Context) {
 	}
 
 	taskID := c.Param("task_id")
+	if rejectLegacyUpload(c, taskID, username) {
+		return
+	}
+
 	if tgclient.CancelTask(taskID, username) {
 		c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
 	} else {

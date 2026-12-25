@@ -175,21 +175,43 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request, username string) {
 	}
 }
 
-type TaskUpdate struct {
-	TaskID        string  `json:"task_id"`
-	Status        string  `json:"status"`
-	Phase         string  `json:"phase,omitempty"`
-	Progress      float64 `json:"progress"`
-	Percent       int     `json:"percent"`
-	Message       string  `json:"message,omitempty"`
-	Filename      string  `json:"filename,omitempty"`
-	Size          int64   `json:"size,omitempty"`
-	UploadedBytes int64   `json:"uploaded_bytes,omitempty"`
-	Speed         int64   `json:"speed,omitempty"`
-	ETA           int     `json:"eta,omitempty"`
+type GoogleImportProgress struct {
+	Revision            int64  `json:"revision"`
+	PlanReady           bool   `json:"plan_ready"`
+	Finished            bool   `json:"finished"`
+	SourceName          string `json:"source_name,omitempty"`
+	SourceKind          string `json:"source_kind,omitempty"`
+	PlannedItems        int    `json:"planned_items"`
+	PlannedFiles        int    `json:"planned_files"`
+	PlannedFolders      int    `json:"planned_folders"`
+	CompletedItems      int    `json:"completed_items"`
+	ImportedFiles       int    `json:"imported_files"`
+	CreatedFolders      int    `json:"created_folders"`
+	SkippedItems        int    `json:"skipped_items"`
+	FailedItems         int    `json:"failed_items"`
+	KnownBytes          int64  `json:"known_bytes"`
+	UnknownSizes        int    `json:"unknown_sizes"`
+	DestinationReady    bool   `json:"destination_ready"`
+	DestinationPath     string `json:"destination_path,omitempty"`
+	DestinationFolderID int64  `json:"-"`
 }
 
-func BroadcastTaskUpdate(owner, taskID, status string, percent int, msg string, filename string, size int64, uploadedBytes int64, speed int64, eta int) {
+type TaskUpdate struct {
+	GoogleImport  *GoogleImportProgress `json:"google_import,omitempty"`
+	TaskID        string                `json:"task_id"`
+	Status        string                `json:"status"`
+	Phase         string                `json:"phase,omitempty"`
+	Progress      float64               `json:"progress"`
+	Percent       int                   `json:"percent"`
+	Message       string                `json:"message,omitempty"`
+	Filename      string                `json:"filename,omitempty"`
+	Size          int64                 `json:"size,omitempty"`
+	UploadedBytes int64                 `json:"uploaded_bytes,omitempty"`
+	Speed         int64                 `json:"speed,omitempty"`
+	ETA           int                   `json:"eta,omitempty"`
+}
+
+func BroadcastTaskUpdate(owner, taskID, status string, percent int, msg string, filename string, size int64, uploadedBytes int64, speed int64, eta int, google ...*GoogleImportProgress) {
 	phase := status
 	switch status {
 	case "telegram":
@@ -219,6 +241,10 @@ func BroadcastTaskUpdate(owner, taskID, status string, percent int, msg string, 
 		UploadedBytes: uploadedBytes,
 		Speed:         speed,
 		ETA:           eta,
+	}
+	if len(google) > 0 && google[0] != nil {
+		meta := *google[0]
+		update.GoogleImport = &meta
 	}
 	data, err := json.Marshal(update)
 	if err != nil {

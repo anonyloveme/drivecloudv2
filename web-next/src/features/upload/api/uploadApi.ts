@@ -15,7 +15,9 @@ export function uploadChunk(params: {
   chunkSize: number
   totalSize: number
   overwrite: boolean
-}): Promise<{ status: string; chunk?: number; message?: string }> {
+  signal?: AbortSignal
+  expectedOwner?: string
+}): Promise<{ status: string; chunk?: number; message?: string; file_id?: number }> {
   const fd = new FormData()
   fd.set('file', params.file, params.filename)
   fd.set('filename', params.filename)
@@ -26,7 +28,8 @@ export function uploadChunk(params: {
   fd.set('chunk_size', String(params.chunkSize))
   fd.set('total_size', String(params.totalSize))
   fd.set('overwrite', params.overwrite ? 'true' : 'false')
-  return api.postMultipart('/api/upload', fd)
+  const headers = params.expectedOwner === undefined ? undefined : { 'X-DriveCloud-Upload-Owner': encodeURIComponent(params.expectedOwner) }
+  return api.postMultipart('/api/upload', fd, { signal: params.signal, headers })
 }
 
 /** POST /api/upload/check-exists — kiểm tra file trùng */
@@ -43,6 +46,11 @@ export function cancelUpload(taskId: string): Promise<{ status: string }> {
 }
 
 /** GET /api/tasks — lấy danh sách tasks đang chạy */
-export function fetchTasks(): Promise<TasksResponse> {
-  return api.get<TasksResponse>('/api/tasks')
+export function fetchTasks(known: string[] = []): Promise<TasksResponse> {
+  return api.get<TasksResponse>('/api/tasks', known.length ? { known: known.join(',') } : {})
+}
+
+/** Persisted receipt list; allows resending only missing chunks on retry. */
+export function fetchReceivedChunks(taskId: string): Promise<{ chunks: number[] }> {
+  return api.get('/api/upload/check/' + encodeURIComponent(taskId))
 }

@@ -18,7 +18,7 @@ import {
   type GDriveOAuthStatus,
 } from '@/features/remote/api/remoteApi'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const status = ref<GDriveOAuthStatus | null>(null)
 const clientId = ref('')
@@ -135,14 +135,15 @@ onMounted(load)
       </div>
 
       <!-- Nút hành động -->
+      <p v-if="status?.needs_reconnect" role="status" class="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ locale.startsWith('vi') ? 'Kết nối Google cũ chưa được xác minh cho tài khoản này nên không được sử dụng. Cấu hình OAuth đã lưu vẫn giữ nguyên. Bấm Kết nối lại và xác nhận quyền chỉ đọc trên Google.' : 'The previous Google connection is not verified for this account and is not used. Saved OAuth configuration is unchanged. Reconnect and confirm read-only access with Google.' }}</p>
       <div class="flex flex-wrap gap-2">
         <button
           v-if="status?.config_complete && !status?.connected"
-          class="flex items-center gap-1.5 rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700"
+          class="flex min-h-11 items-center gap-1.5 rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700"
           @click="connect"
         >
           <ExternalLink :size="14" />
-          {{ t('gdrive.connect') }}
+          {{ status?.needs_reconnect ? (locale.startsWith('vi') ? 'Kết nối lại Google Drive' : 'Reconnect Google Drive') : t('gdrive.connect') }}
         </button>
         <button
           v-if="status?.connected"

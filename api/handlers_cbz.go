@@ -26,10 +26,11 @@ type zipMetadataCacheEntry struct {
 	fileSize     int64
 	cacheData    []byte
 	lastAccessed time.Time
+	scope        archiveCacheScope
 }
 
 var (
-	zipMetadataCache        = make(map[int]*zipMetadataCacheEntry)
+	zipMetadataCache        = make(map[string]*zipMetadataCacheEntry)
 	zipMetadataCacheMutex   sync.Mutex
 	zipMetadataSingleflight singleflight.Group
 )
@@ -41,11 +42,7 @@ func init() {
 		for range ticker.C {
 			now := time.Now()
 			zipMetadataCacheMutex.Lock()
-			for id, entry := range zipMetadataCache {
-				if now.Sub(entry.lastAccessed) > 15*time.Minute {
-					delete(zipMetadataCache, id)
-				}
-			}
+			pruneZipMetadataLocked(now)
 			zipMetadataCacheMutex.Unlock()
 		}
 	}()
@@ -54,57 +51,113 @@ func init() {
 type readerAt struct {
 	rs       io.ReadSeekCloser
 	mu       sync.Mutex
-	fileID   int
+	scope    archiveCacheScope
 	fileSize int64
 }
 
-func (r *readerAt) ReadAt(p []byte, off int64) (n int, err error) {
-	// Check if the read range falls within cached Central Directory bytes
-	if r.fileID > 0 && r.fileSize > 0 {
-		zipMetadataCacheMutex.Lock()
-		entry, cached := zipMetadataCache[r.fileID]
-		if cached {
-			entry.lastAccessed = time.Now()
-			zipMetadataCacheMutex.Unlock()
-
-			// If the requested read is entirely inside the cached range [cdOffset, fileSize)
-			if off >= entry.cdOffset && off+int64(len(p)) <= r.fileSize {
-				localOff := off - entry.cdOffset
-				n = copy(p, entry.cacheData[localOff:])
-				return n, nil
-			}
-		} else {
-			zipMetadataCacheMutex.Unlock()
+func pruneZipMetadataLocked(now time.Time) {
+	for key, entry := range zipMetadataCache {
+		if entry == nil || !archiveCurrent(entry.scope) || now.Sub(entry.lastAccessed) > 15*time.Minute {
+			delete(zipMetadataCache, key)
 		}
 	}
+}
 
+// The per-entry limit alone allowed unbounded total central-directory cache
+// growth. This is a cache only; evicting an entry never changes stored data.
+const maxZipMetadataCacheBytes = 40 * 1024 * 1024
+
+func putZipMetadataLocked(key string, entry *zipMetadataCacheEntry) {
+	if key == "" || entry == nil || !archiveCurrent(entry.scope) || len(entry.cacheData) > maxZipMetadataCacheBytes {
+		return
+	}
+	delete(zipMetadataCache, key)
+	total := 0
+	for _, v := range zipMetadataCache {
+		if v != nil {
+			total += len(v.cacheData)
+		}
+	}
+	for total+len(entry.cacheData) > maxZipMetadataCacheBytes && len(zipMetadataCache) > 0 {
+		var oldest string
+		var when time.Time
+		for k, v := range zipMetadataCache {
+			if oldest == "" || v.lastAccessed.Before(when) {
+				oldest = k
+				when = v.lastAccessed
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		total -= len(zipMetadataCache[oldest].cacheData)
+		delete(zipMetadataCache, oldest)
+	}
+	if total+len(entry.cacheData) <= maxZipMetadataCacheBytes && archiveCurrent(entry.scope) {
+		zipMetadataCache[key] = entry
+	}
+}
+
+func getZipMetadata(scope archiveCacheScope) *zipMetadataCacheEntry {
+	key := archiveCacheKey(scope)
+	zipMetadataCacheMutex.Lock()
+	defer zipMetadataCacheMutex.Unlock()
+	pruneZipMetadataLocked(time.Now())
+	if key == "" || !archiveCurrent(scope) {
+		return nil
+	}
+	entry := zipMetadataCache[key]
+	if entry != nil && archiveCurrent(entry.scope) {
+		entry.lastAccessed = time.Now()
+		return entry
+	}
+	return nil
+}
+
+func (r *readerAt) ReadAt(p []byte, off int64) (n int, err error) {
+	if off < 0 {
+		return 0, fmt.Errorf("invalid_archive_offset")
+	}
+	if !archiveCurrent(r.scope) {
+		return 0, errArchiveScopeChanged
+	}
+	if r.fileSize > 0 && off >= 0 && int64(len(p)) <= r.fileSize && off <= r.fileSize-int64(len(p)) {
+		if entry := getZipMetadata(r.scope); entry != nil && entry.fileSize == r.fileSize && off >= entry.cdOffset {
+			localOff := off - entry.cdOffset
+			if localOff >= 0 && localOff <= int64(len(entry.cacheData)) && int64(len(p)) <= int64(len(entry.cacheData))-localOff {
+				n = copy(p, entry.cacheData[localOff:])
+				if !archiveCurrent(r.scope) {
+					clear(p[:n])
+					return 0, errArchiveScopeChanged
+				}
+				return n, nil
+			}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !archiveCurrent(r.scope) {
+		return 0, errArchiveScopeChanged
+	}
 	_, err = r.rs.Seek(off, io.SeekStart)
 	if err != nil {
 		return 0, err
 	}
-	return io.ReadFull(r.rs, p)
+	n, err = io.ReadFull(r.rs, p)
+	if !archiveCurrent(r.scope) {
+		clear(p[:n])
+		return 0, errArchiveScopeChanged
+	}
+	return n, err
 }
 
-func ensureZipMetadataCached(fileID int, fileSize int64, rs io.ReaderAt) {
-	if fileID <= 0 || fileSize < 1024 {
+func ensureZipMetadataCached(scope archiveCacheScope, fileSize int64, rs io.ReaderAt) {
+	key := archiveCacheKey(scope)
+	if key == "" || fileSize < 1024 || getZipMetadata(scope) != nil {
 		return
 	}
-
-	zipMetadataCacheMutex.Lock()
-	_, cached := zipMetadataCache[fileID]
-	zipMetadataCacheMutex.Unlock()
-	if cached {
-		return
-	}
-
-	key := strconv.Itoa(fileID)
 	_, _, _ = zipMetadataSingleflight.Do(key, func() (interface{}, error) {
-		zipMetadataCacheMutex.Lock()
-		_, cached := zipMetadataCache[fileID]
-		zipMetadataCacheMutex.Unlock()
-		if cached {
+		if !archiveCurrent(scope) || getZipMetadata(scope) != nil {
 			return nil, nil
 		}
 
@@ -156,13 +209,14 @@ func ensureZipMetadataCached(fileID int, fileSize int64, rs io.ReaderAt) {
 
 		// Cache it
 		zipMetadataCacheMutex.Lock()
-		zipMetadataCache[fileID] = &zipMetadataCacheEntry{
-			cdOffset:     cdOffset,
-			fileSize:     fileSize,
-			cacheData:    cacheData,
-			lastAccessed: time.Now(),
+		defer zipMetadataCacheMutex.Unlock()
+		pruneZipMetadataLocked(time.Now())
+		if !archiveCurrent(scope) {
+			return nil, nil
 		}
-		zipMetadataCacheMutex.Unlock()
+		putZipMetadataLocked(key, &zipMetadataCacheEntry{
+			scope: scope, cdOffset: cdOffset, fileSize: fileSize, cacheData: cacheData, lastAccessed: time.Now(),
+		})
 		return nil, nil
 	})
 }
@@ -170,11 +224,15 @@ func ensureZipMetadataCached(fileID int, fileSize int64, rs io.ReaderAt) {
 func (h *Handler) resolveComicFile(c *gin.Context, isShare bool) (database.File, error) {
 	var item database.File
 	if !isShare {
+		ownerMediaHeaders(c)
 		id, err := strconv.Atoi(c.Param("id"))
 		if err != nil {
 			return item, fmt.Errorf("invalid_id")
 		}
 		username := c.GetString("username")
+		if username == "" {
+			return item, fmt.Errorf("unauthorized")
+		}
 		err = database.RODB.Get(&item, "SELECT * FROM files WHERE id = ? AND owner = ? AND deleted_at IS NULL", id, username)
 		if err != nil {
 			return item, fmt.Errorf("not_found")
@@ -183,6 +241,7 @@ func (h *Handler) resolveComicFile(c *gin.Context, isShare bool) (database.File,
 	}
 
 	// Shared path
+	publicShareHeaders(c)
 	token := c.Param("token")
 	idStr := c.Param("id")
 	if idStr != "" {
@@ -194,8 +253,11 @@ func (h *Handler) resolveComicFile(c *gin.Context, isShare bool) (database.File,
 	}
 
 	// Single shared file (without id in the path)
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !sharedCommittedFile(item) {
 		return item, fmt.Errorf("not_found")
+	}
+	if shareExpired(item) {
+		return item, fmt.Errorf("expired")
 	}
 	if !h.checkShareAuth(c, item) {
 		return item, fmt.Errorf("unauthorized")
@@ -218,6 +280,8 @@ func (h *Handler) serveComicPages(c *gin.Context, isShare bool) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "password_required"})
 		} else if err.Error() == "forbidden" {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		} else if err.Error() == "expired" {
+			c.JSON(http.StatusGone, gin.H{"error": "share_expired"})
 		} else {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		}
@@ -244,11 +308,14 @@ func (h *Handler) serveComicPages(c *gin.Context, isShare bool) {
 	}
 	defer reader.Close()
 
-	// Wrap in ReaderAt
-	rAt := &readerAt{rs: reader, fileID: item.ID, fileSize: item.Size}
-
-	// Ensure Central Directory is cached
-	ensureZipMetadataCached(item.ID, item.Size, rAt)
+	identity, ok := tgclient.ArchiveIdentityOf(reader)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage_scope_changed"})
+		return
+	}
+	// Wrap in a scope-bound ReaderAt and scoped central directory cache.
+	rAt := &readerAt{rs: reader, scope: identity, fileSize: item.Size}
+	ensureZipMetadataCached(identity, item.Size, rAt)
 
 	// Read ZIP
 	zipReader, err := zip.NewReader(rAt, item.Size)
@@ -281,6 +348,10 @@ func (h *Handler) serveComicPages(c *gin.Context, isShare bool) {
 		return utils.NaturalLess(pages[i], pages[j])
 	})
 
+	if !identity.Current() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "storage_scope_changed"})
+		return
+	}
 	if len(pages) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "not_a_comic"})
 		return
@@ -304,6 +375,8 @@ func (h *Handler) serveComicPage(c *gin.Context, isShare bool) {
 			c.AbortWithStatus(http.StatusUnauthorized)
 		} else if err.Error() == "forbidden" {
 			c.AbortWithStatus(http.StatusForbidden)
+		} else if err.Error() == "expired" {
+			c.AbortWithStatus(http.StatusGone)
 		} else {
 			c.AbortWithStatus(http.StatusNotFound)
 		}
@@ -328,11 +401,22 @@ func (h *Handler) serveComicPage(c *gin.Context, isShare bool) {
 		return
 	}
 
-	// Check resource cache first to avoid Telegram reader overhead
-	if data, cachedMime, found := getCachedZipResource(item.ID, pagePath); found {
+	// Even a cache hit requires the current verified account/group and exact
+	// already-authorized file reference before any cached bytes can be returned.
+	identity, err := tgclient.CaptureArchiveIdentity(h.cfg, item)
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	if data, cachedMime, found := getCachedZipResource(identity, pagePath); found {
+		if !identity.Current() {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		c.Header("Content-Type", cachedMime)
-		c.Header("Cache-Control", "private, max-age=86400")
-		c.Writer.Write(data)
+		if _, err = (archiveScopedWriter{c.Writer, identity}).Write(data); err != nil && !c.Writer.Written() {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+		}
 		return
 	}
 
@@ -344,11 +428,14 @@ func (h *Handler) serveComicPage(c *gin.Context, isShare bool) {
 	}
 	defer reader.Close()
 
-	// Wrap in ReaderAt
-	rAt := &readerAt{rs: reader, fileID: item.ID, fileSize: item.Size}
-
-	// Ensure Central Directory is cached
-	ensureZipMetadataCached(item.ID, item.Size, rAt)
+	// Never populate under a token captured prior to a storage switch.
+	actual, ok := tgclient.ArchiveIdentityOf(reader)
+	if !ok || actual != identity {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	rAt := &readerAt{rs: reader, scope: identity, fileSize: item.Size}
+	ensureZipMetadataCached(identity, item.Size, rAt)
 
 	// Read ZIP
 	zipReader, err := zip.NewReader(rAt, item.Size)
@@ -386,18 +473,25 @@ func (h *Handler) serveComicPage(c *gin.Context, isShare bool) {
 	}
 
 	c.Header("Content-Type", mimeType)
-	c.Header("Cache-Control", "private, max-age=86400") // 24 hours browser cache
 
 	// Read and cache if resource size fits criteria (<2MB)
 	if targetFile.UncompressedSize64 <= 2*1024*1024 {
 		data, err := io.ReadAll(fileReader)
 		if err == nil {
-			setCachedZipResource(item.ID, targetFile.Name, data, mimeType)
-			c.Writer.Write(data)
+			if !identity.Current() {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
+			setCachedZipResource(identity, targetFile.Name, data, mimeType)
+			if _, err = (archiveScopedWriter{c.Writer, identity}).Write(data); err != nil && !c.Writer.Written() {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+			}
 			return
 		}
 	}
 
 	// Stream file to response
-	io.Copy(c.Writer, fileReader)
+	if _, err = io.Copy(archiveScopedWriter{c.Writer, identity}, fileReader); err != nil && !c.Writer.Written() {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+	}
 }

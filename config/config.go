@@ -9,37 +9,35 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
-
-	"telecloud/utils"
 )
 
 type Config struct {
-	APIID              int
-	APIHash            string
-	UploadThreads      int
-	UploadConcurrency  int
-	UploadStaggerMs    int
-	DatabaseDriver     string
-	DatabasePath       string
-	DatabaseDSN        string
-	ThumbsDir          string
-	LogGroupID         string
-	Port               string
-	TempDir            string
-	ProxyURL           string
-	Version            string
-	FFMPEGPath         string
-	YTDLPPath          string
-	WebAuthnRPID       string
-	WebAuthnRPOrigin   string
-	MaxPartSize        int64
-	CookiesDir         string
-	IsPremium          bool
-	BotTokens          []string
-	Warnings           []string
-	TorrentEnabled     bool
-	TorrentPath        string
-	ListenAddr         string
+	APIID             int
+	APIHash           string
+	UploadThreads     int
+	UploadConcurrency int
+	UploadStaggerMs   int
+	DatabaseDriver    string
+	DatabasePath      string
+	DatabaseDSN       string
+	ThumbsDir         string
+	LogGroupID        string
+	Port              string
+	TempDir           string
+	ProxyURL          string
+	Version           string
+	FFMPEGPath        string
+	YTDLPPath         string
+	WebAuthnRPID      string
+	WebAuthnRPOrigin  string
+	MaxPartSize       int64
+	CookiesDir        string
+	IsPremium         bool
+	BotTokens         []string
+	Warnings          []string
+	TorrentEnabled    bool
+	TorrentPath       string
+	ListenAddr        string
 }
 
 func Load() (*Config, error) {
@@ -47,10 +45,6 @@ func Load() (*Config, error) {
 	err := godotenv.Load()
 	if err != nil && !os.IsNotExist(err) {
 		warnings = append(warnings, "Error loading .env file: "+err.Error())
-	}
-
-	if _, err := utils.LoadMasterKey(); err != nil {
-		return nil, err
 	}
 
 	var apiID int
@@ -112,30 +106,30 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		APIID:            apiID,
-		APIHash:          apiHash,
-		UploadThreads:      uploadThreads,
-		UploadConcurrency:  uploadConcurrency,
-		UploadStaggerMs:    uploadStaggerMs,
-		DatabaseDriver:   strings.ToLower(getEnv("DATABASE_DRIVER", "sqlite")),
-		DatabasePath:     getEnv("DATABASE_PATH", "database.db"),
-		DatabaseDSN:      getEnv("DATABASE_DSN", ""),
-		ThumbsDir:        getEnv("THUMBS_DIR", "static/thumbs"),
-		LogGroupID:       logGroupID,
-		Port:             getEnv("PORT", "8091"),
-		TempDir:          getEnv("TEMP_DIR", filepath.Join(os.TempDir(), "telecloud_temp_chunks")),
-		ProxyURL:         getEnv("PROXY_URL", ""),
-		FFMPEGPath:       ffmpegPath,
-		YTDLPPath:        ytdlpPath,
-		WebAuthnRPID:     getEnv("WEBAUTHN_RPID", "localhost"),
-		WebAuthnRPOrigin: getEnv("WEBAUTHN_RPORIGIN", "http://localhost:8091"),
-		MaxPartSize:      maxPartSizeMB * 1024 * 1024,
-		CookiesDir:       getEnv("COOKIES_DIR", "data/cookies"),
-		BotTokens:        nil,
-		Warnings:         warnings,
-		TorrentEnabled:   torrentEnabled,
-		TorrentPath:      torrentPath,
-		ListenAddr:       getEnv("LISTEN_ADDR", ""),
+		APIID:             apiID,
+		APIHash:           apiHash,
+		UploadThreads:     uploadThreads,
+		UploadConcurrency: uploadConcurrency,
+		UploadStaggerMs:   uploadStaggerMs,
+		DatabaseDriver:    strings.ToLower(getEnv("DATABASE_DRIVER", "sqlite")),
+		DatabasePath:      getEnv("DATABASE_PATH", "database.db"),
+		DatabaseDSN:       getEnv("DATABASE_DSN", ""),
+		ThumbsDir:         getEnv("THUMBS_DIR", "static/thumbs"),
+		LogGroupID:        logGroupID,
+		Port:              getEnv("PORT", "8091"),
+		TempDir:           getEnv("TEMP_DIR", filepath.Join(os.TempDir(), "telecloud_temp_chunks")),
+		ProxyURL:          getEnv("PROXY_URL", ""),
+		FFMPEGPath:        ffmpegPath,
+		YTDLPPath:         ytdlpPath,
+		WebAuthnRPID:      getEnv("WEBAUTHN_RPID", "localhost"),
+		WebAuthnRPOrigin:  getEnv("WEBAUTHN_RPORIGIN", "http://localhost:8091"),
+		MaxPartSize:       maxPartSizeMB * 1024 * 1024,
+		CookiesDir:        getEnv("COOKIES_DIR", "data/cookies"),
+		BotTokens:         nil,
+		Warnings:          warnings,
+		TorrentEnabled:    torrentEnabled,
+		TorrentPath:       torrentPath,
+		ListenAddr:        getEnv("LISTEN_ADDR", ""),
 	}, nil
 }
 

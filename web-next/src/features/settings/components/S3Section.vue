@@ -69,7 +69,7 @@ async function copyValue(val: string, type: 'access' | 'secret') {
     </div>
 
     <!-- Credentials -->
-    <div class="max-w-md space-y-3">
+    <div class="w-full max-w-3xl space-y-3">
       <div>
         <label class="mb-1 block text-xs font-medium text-slate-500">{{
           t('s3_access_key')

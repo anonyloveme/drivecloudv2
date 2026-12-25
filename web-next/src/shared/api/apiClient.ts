@@ -235,27 +235,32 @@ async function request<T = unknown>(
     return undefined as T
   }
 
-  // Parse JSON
+  // Parse the response once and reject every failed HTTP request. Previously
+  // only 401/403 were rejected, so upload 503/500 responses looked successful,
+  // the queue skipped the retry, and users saw a false progress update.
   const text = await resp.text()
-  if (!text) {
-    return undefined as T
+  let parsed: unknown = undefined
+  if (text) {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = text
+    }
   }
-
-  try {
-    return JSON.parse(text) as T
-  } catch {
-    return text as unknown as T
+  if (!resp.ok) {
+    throw createApiError(resp.status, parsed)
   }
+  return parsed as T
 }
 
 /** Helper object — API client với các method tiện lợi */
 export const api = {
-  get: <T = unknown>(path: string, params?: QueryParams) => {
+  get: <T = unknown>(path: string, params?: QueryParams, opts: RequestOptions = {}) => {
     const qs = params ? buildQueryString(params) : ''
-    return request<T>(`${path}${qs}`, 'GET')
+    return request<T>(`${path}${qs}`, 'GET', undefined, opts)
   },
 
-  post: <T = unknown>(path: string, body?: unknown) => request<T>(path, 'POST', body),
+  post: <T = unknown>(path: string, body?: unknown, opts: RequestOptions = {}) => request<T>(path, 'POST', body, opts),
 
   put: <T = unknown>(path: string, body?: unknown) => request<T>(path, 'PUT', body),
 
@@ -275,8 +280,8 @@ export const api = {
   },
 
   /** POST với multipart/form-data (dùng cho upload) */
-  postMultipart: <T = unknown>(path: string, formData: FormData) =>
-    request<T>(path, 'POST', formData),
+  postMultipart: <T = unknown>(path: string, formData: FormData, opts: RequestOptions = {}) =>
+    request<T>(path, 'POST', formData, opts),
 
   /** PUT với form data */
   putForm: <T = unknown>(path: string, data: Record<string, string | number | boolean>) => {

@@ -24,6 +24,7 @@ async function loadEpubMeta() {
   try {
     const resp = await fetch(`/api/files/${props.file.id}/epub/meta`, {
       credentials: 'same-origin',
+      cache: 'no-store',
     })
     if (!resp.ok) throw new Error('Failed to load epub meta')
     const data = await resp.json()
@@ -61,7 +62,8 @@ async function loadChapter(index: number) {
   const entry = spine.value[index]!
   const url = epubResourceUrl(props.file.id, entry.href)
   try {
-    const resp = await fetch(url, { credentials: 'same-origin' })
+    const resp = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+    if (!resp.ok) throw new Error('Failed to load EPUB resource')
     const html = await resp.text()
     // Sanitize EPUB XHTML để tránh XSS
     contentHtml.value = DOMPurify.sanitize(html)

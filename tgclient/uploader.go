@@ -161,18 +161,19 @@ func InitUploader(cfg *config.Config) {
 }
 
 type UploadStatus struct {
-	Status        string  `json:"status"`
-	Percent       int     `json:"percent"`
-	Phase         string  `json:"phase,omitempty"`
-	Progress      float64 `json:"progress"`
-	UploadedBytes int64   `json:"uploaded"`
-	Size          int64   `json:"total"`
-	Speed         int64   `json:"speed,omitempty"`
-	ETA           int     `json:"eta,omitempty"`
-	Filename      string  `json:"filename,omitempty"`
-	Owner         string  `json:"owner,omitempty"`
-	FileID        int64   `json:"file_id,omitempty"`
-	Message       string  `json:"message,omitempty"`
+	GoogleImport  *ws.GoogleImportProgress `json:"google_import,omitempty"`
+	Status        string                   `json:"status"`
+	Percent       int                      `json:"percent"`
+	Phase         string                   `json:"phase,omitempty"`
+	Progress      float64                  `json:"progress"`
+	UploadedBytes int64                    `json:"uploaded"`
+	Size          int64                    `json:"total"`
+	Speed         int64                    `json:"speed,omitempty"`
+	ETA           int                      `json:"eta,omitempty"`
+	Filename      string                   `json:"filename,omitempty"`
+	Owner         string                   `json:"owner,omitempty"`
+	FileID        int64                    `json:"file_id,omitempty"`
+	Message       string                   `json:"message,omitempty"`
 
 	// Legacy support for web UI
 	OldSize          int64 `json:"size,omitempty"`
@@ -198,6 +199,10 @@ func UpdateTaskWithFileID(taskID string, status string, percent int, msg string,
 	TaskMutex.Lock()
 	defer TaskMutex.Unlock()
 	if existing, ok := UploadTasks[taskID]; ok {
+		if existing.Status == "done" && status != "done" {
+			return
+		}
+		existing.Phase = status
 		existing.Status = status
 		existing.Percent = percent
 		existing.Message = msg
@@ -221,7 +226,7 @@ func UpdateTaskWithFileID(taskID string, status string, percent int, msg string,
 		isTerminal := status == "done" || status == "error" || status == "cancelled"
 		if isTerminal || time.Since(s.lastBroadcast) > 500*time.Millisecond {
 			s.lastBroadcast = time.Now()
-			ws.BroadcastTaskUpdate(s.Owner, taskID, s.Status, s.Percent, s.Message, s.Filename, s.Size, s.UploadedBytes, s.Speed, s.ETA)
+			ws.BroadcastTaskUpdate(s.Owner, taskID, s.Status, s.Percent, s.Message, s.Filename, s.Size, s.UploadedBytes, s.Speed, s.ETA, s.GoogleImport)
 		}
 	}
 
@@ -245,6 +250,11 @@ func UpdateTaskWithFile(taskID string, status string, percent int, msg string, f
 	existing, exists := UploadTasks[taskID]
 
 	if exists {
+		// A positively committed upload cannot be cancelled by late progress
+		// or failure reports. A racing, confirmed commit may supersede cancel.
+		if existing.Status == "done" && status != "done" {
+			return
+		}
 		// Prevent terminal statuses (done, cancelled) from being overwritten
 		// by late-arriving updates. We allow 'error' to be overwritten so that
 		// manual retries from the UI can still show progress correctly.
@@ -387,7 +397,7 @@ func UpdateTaskWithFile(taskID string, status string, percent int, msg string, f
 	isTerminal := status == "done" || status == "error" || status == "cancelled"
 	if isTerminal || time.Since(existing.lastBroadcast) > 500*time.Millisecond {
 		existing.lastBroadcast = time.Now()
-		ws.BroadcastTaskUpdate(finalOwner, taskID, status, percent, msg, existing.Filename, fs, fu, speed, eta)
+		ws.BroadcastTaskUpdate(finalOwner, taskID, status, percent, msg, existing.Filename, fs, fu, speed, eta, existing.GoogleImport)
 	}
 
 	// Auto-cleanup: remove task from memory once terminal.
@@ -400,7 +410,13 @@ func GetTask(taskID string) *UploadStatus {
 	TaskMutex.Lock()
 	defer TaskMutex.Unlock()
 	if t, ok := UploadTasks[taskID]; ok {
-		return t
+		// Avoid returning a mutable pointer after releasing TaskMutex.
+		copy := *t
+		if t.GoogleImport != nil {
+			meta := *t.GoogleImport
+			copy.GoogleImport = &meta
+		}
+		return &copy
 	}
 	return nil
 }
@@ -410,7 +426,7 @@ func CancelTask(taskID string, username string) bool {
 
 	// Verify owner from memory
 	status, ok := UploadTasks[taskID]
-	if ok && status.Owner != username {
+	if ok && (status.Owner != username || status.Status == "done") {
 		TaskMutex.Unlock()
 		return false
 	}
@@ -419,7 +435,7 @@ func CancelTask(taskID string, username string) bool {
 	if !ok {
 		var dbOwner string
 		err := database.RODB.Get(&dbOwner, "SELECT owner FROM upload_tasks WHERE id = ?", taskID)
-		if err == nil && dbOwner != username {
+		if err != nil || dbOwner != username {
 			TaskMutex.Unlock()
 			return false
 		}
@@ -431,9 +447,13 @@ func CancelTask(taskID string, username string) bool {
 	}
 	TaskMutex.Unlock()
 
-	// Call UpdateTask in a separate goroutine to avoid deadlock
-	go UpdateTask(taskID, "cancelled", 0, "", username)
-	return true
+	// Lock is released, so publish synchronously before acknowledging the
+	// cancel request. A retry must see cancellation immediately.
+	UpdateTask(taskID, "cancelled", 0, "", username)
+	// A commit can win after the initial owner/state check. Never acknowledge
+	// cancellation if its late update has been rejected by a committed task.
+	result := GetTask(taskID)
+	return result != nil && result.Owner == username && result.Status == "cancelled"
 }
 
 type uploadProgress struct {
@@ -672,6 +692,9 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 		cancel()
 	}()
 
+	if ctx.Err() != nil {
+		return
+	}
 	stat, err := os.Stat(filePath)
 	var fileSize int64
 	if err == nil {
@@ -688,39 +711,28 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 		staggerUpload(ctx)
 		defer func() { <-uploadSemaphore }()
 	case <-ctx.Done():
-		UpdateTaskWithFile(taskID, "error", 0, "upload_cancelled_waiting", filename, owner, fileSize, 0)
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
 	UpdateTaskWithFile(taskID, "telegram", 0, "", filename, owner, fileSize, 0)
 
+	uploadScope := currentOverwriteScope(cfg)
 	// Handle overwriting: identify old record to be replaced later
 	var existingID int
-	var existingThumb *string
 	if overwrite {
-		database.RODB.QueryRow("SELECT id, thumb_path FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL", path, filename, owner).Scan(&existingID, &existingThumb)
+		database.RODB.QueryRow("SELECT id FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL AND COALESCE(message_id,0)>0", path, filename, owner).Scan(&existingID)
 	}
 
 	// Serialize filename uniqueness check + DB insert to prevent TOCTOU
 	// duplicate-filename races, especially on MySQL (no partial unique index).
 	unlockInsert := database.AcquireFileInsertLock(owner, path)
-	// Ghi đè: bản cũ được TẠM đổi tên để nhường tên gốc cho bản mới, nhưng dữ liệu
-	// của nó vẫn còn nguyên. Nếu upload thất bại, tên cũ được khôi phục — nhờ vậy
-	// mạng đứt giữa chừng không làm mất file cũ.
-	uniqueFilename := filename
-	parkedOldName := ""
-	overwriteDone := false
+	// Reserve a separate provisional filename. The old file keeps its
+	// original name and remains readable until the metadata commit.
+	uniqueFilename := database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
 	var fileID int64
-	if overwrite && existingID > 0 {
-		parkedOldName = fmt.Sprintf("__overwrite_tmp_%d__", existingID)
-		if _, e := database.DB.Exec("UPDATE files SET filename = ? WHERE id = ?", parkedOldName, existingID); e != nil {
-			log.Printf("[Overwrite] tạm đổi tên bản cũ id=%d thất bại: %v", existingID, e)
-			parkedOldName = ""
-			uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-		}
-	} else {
-		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-	}
 
 	var dbErr error
 	for i := 0; i < 5; i++ {
@@ -731,29 +743,10 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 		if dbErr == nil {
 			break
 		}
-		if parkedOldName != "" {
-			break // đang giữ chỗ tên gốc, không đổi tên nữa
-		}
 		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
 		time.Sleep(100 * time.Millisecond)
 	}
 	unlockInsert()
-
-	// Khôi phục tên bản cũ nếu quá trình upload không hoàn tất.
-	// overwriteDone chỉ được set true khi transaction thay thế đã commit.
-	if parkedOldName != "" {
-		defer func() {
-			if !overwriteDone {
-				if _, e := database.DB.Exec("UPDATE files SET filename = ? WHERE id = ?", filename, existingID); e != nil {
-					log.Printf("[Overwrite] KHÔI PHỤC tên cũ id=%d thất bại: %v", existingID, e)
-				}
-				// Bản ghi mới dở dang không có message -> dọn đi cho sạch.
-				if fileID > 0 {
-					database.DB.Exec("DELETE FROM files WHERE id = ?", fileID)
-				}
-			}
-		}()
-	}
 
 	if dbErr != nil {
 		UpdateTask(taskID, "error", 0, "err_db_error: "+dbErr.Error(), owner)
@@ -767,6 +760,7 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 
 	f, err := os.Open(filePath)
 	if err != nil {
+		_, _ = database.DB.Exec("DELETE FROM files WHERE id = ? AND COALESCE(message_id,0)=0", fileID)
 		UpdateTask(taskID, "error", 0, "err_open_file: "+err.Error(), owner)
 		return
 	}
@@ -783,11 +777,8 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 	var uploadedMsgIDs []int
 	defer func() {
 		if !success {
-			if len(uploadedMsgIDs) > 0 {
-				go DeleteMessages(context.Background(), cfg, uploadedMsgIDs)
-			}
-			if fileID > 0 {
-				database.DB.Exec("DELETE FROM files WHERE id = ?", fileID)
+			if err := discardProvisionalUpload(cfg, uploadScope, fileID, owner, path, uploadedMsgIDs); err != nil {
+				log.Printf("[Upload] provisional cleanup retained for review: %v", err)
 			}
 		}
 	}()
@@ -801,72 +792,33 @@ func ProcessCompleteUpload(ctx context.Context, filePath, filename, path, mimeTy
 		}
 	}
 
-	if uploadFailed != nil {
+	if uploadFailed != nil || ctx.Err() != nil {
 		if ctx.Err() == nil {
 			UpdateTask(taskID, "error", 0, "upload_part_failed: "+uploadFailed.Error(), owner)
 		}
 		return
 	}
 
-	firstMsgID := parts[0].msgID
-
-	if numParts > 1 || (overwrite && existingID > 0) {
-		tx, err := database.DB.Beginx()
-		if err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_tx: "+err.Error(), owner)
-			return
-		}
-		defer tx.Rollback()
-
-		if numParts > 1 {
-			for i, p := range parts {
-				_, err = tx.Exec(
-					"INSERT INTO file_parts (file_id, message_id, part_index, size) VALUES (?, ?, ?, ?)",
-					fileID, p.msgID, i, p.partSize,
-				)
-				if err != nil {
-					UpdateTask(taskID, "error", 0, "err_db_part_insert: "+err.Error(), owner)
-					return
-				}
-			}
-		}
-
-		if overwrite && existingID > 0 {
-			msgIDsToDelete, _ := database.GetOrphanedMessages([]int{existingID})
-			tx.Exec("DELETE FROM files WHERE id = ?", existingID)
-			tx.Exec("UPDATE files SET message_id = ?, filename = ? WHERE id = ?", firstMsgID, filename, fileID)
-
-			if len(msgIDsToDelete) > 0 {
-				go DeleteMessages(context.Background(), cfg, msgIDsToDelete)
-			}
-
-			if existingThumb != nil {
-				var count int
-				database.RODB.Get(&count, "SELECT COUNT(*) FROM files WHERE thumb_path = ?", *existingThumb)
-				if count == 0 {
-					os.Remove(*existingThumb)
-				}
-			}
-			uniqueFilename = filename
-		} else {
-			tx.Exec("UPDATE files SET message_id = ? WHERE id = ?", firstMsgID, fileID)
-		}
-
-		if err := tx.Commit(); err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_commit: "+err.Error(), owner)
-			return
-		}
-		// Transaction đã thay thế bản cũ an toàn -> không khôi phục tên nữa.
-		overwriteDone = true
-	} else {
-		_, err = database.DB.Exec("UPDATE files SET message_id = ? WHERE id = ?", firstMsgID, fileID)
-		if err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_update: "+err.Error(), owner)
-			return
-		}
+	if uploadScope != "" && currentOverwriteScope(cfg) != uploadScope {
+		UpdateTask(taskID, "error", 0, "storage_scope_changed", owner)
+		return
 	}
-
+	// Metadata and cleanup tickets commit atomically. No old Telegram
+	// message is deleted until this transaction returns successfully.
+	job, finalizeErr := finalizeUploadMetadata(ctx, uploadMetadata{
+		fileID: fileID, oldID: existingID, name: uniqueFilename,
+		originalName: filename, owner: owner, path: path, size: fileSize,
+		parts: parts, storageScope: uploadScope,
+	})
+	if finalizeErr != nil {
+		UpdateTask(taskID, "error", 0, "err_db_finalize: "+finalizeErr.Error(), owner)
+		return
+	}
 	success = true
+	if overwrite && existingID > 0 {
+		uniqueFilename = filename
+	}
+	startCommittedCleanup(cfg, job)
 
 	localThumb := utils.CreateLocalThumbnail(filePath, mimeType, cfg.FFMPEGPath)
 	if localThumb != nil {
@@ -1054,19 +1006,17 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 
 	UpdateTaskWithFile(taskID, "telegram", 0, rangeNote, filename, owner, size, 0)
 
+	uploadScope := currentOverwriteScope(cfg)
 	// Handle overwriting: identify old record to be replaced later
 	var existingID int
-	var existingThumb *string
 	if overwrite {
-		database.RODB.QueryRow("SELECT id, thumb_path FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL", path, filename, owner).Scan(&existingID, &existingThumb)
+		database.RODB.QueryRow("SELECT id FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL AND COALESCE(message_id,0)>0", path, filename, owner).Scan(&existingID)
 	}
 
 	// Serialize filename uniqueness check + DB insert to prevent TOCTOU races.
 	unlockInsert := database.AcquireFileInsertLock(owner, path)
-	uniqueFilename := filename
-	if !overwrite || existingID == 0 {
-		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-	}
+	// Keep the original row and reserve a separate provisional name.
+	uniqueFilename := database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
 	var fileID int64
 	var dbErr error
 	for i := 0; i < 5; i++ {
@@ -1091,10 +1041,9 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 	var uploadedMsgIDs []int
 	defer func() {
 		if !success {
-			if len(uploadedMsgIDs) > 0 {
-				go DeleteMessages(context.Background(), cfg, uploadedMsgIDs)
+			if err := discardProvisionalUpload(cfg, uploadScope, fileID, owner, path, uploadedMsgIDs); err != nil {
+				log.Printf("[Upload] provisional cleanup retained for review: %v", err)
 			}
-			database.DB.Exec("DELETE FROM files WHERE id = ?", fileID)
 		}
 	}()
 
@@ -1108,14 +1057,9 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 
 	partIndex := 0
 	totalUploaded := int64(0)
-	var firstMsgID int
 	var lastPartSize int64
 
-	type remotePart struct {
-		msgID    int
-		partSize int64
-	}
-	var remoteParts []remotePart
+	var remoteParts []partResult
 
 	for {
 		partFilename := uniqueFilename
@@ -1191,11 +1135,8 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 				lastPartSize = pr.N
 				totalUploaded += lastPartSize
 				uploadedMsgIDs = append(uploadedMsgIDs, msgID)
-				if partIndex == 0 {
-					firstMsgID = msgID
-				}
 
-				remoteParts = append(remoteParts, remotePart{
+				remoteParts = append(remoteParts, partResult{
 					msgID:    msgID,
 					partSize: lastPartSize,
 				})
@@ -1222,79 +1163,49 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 		}
 	}
 
-	// Finalize record: update message_id and handle name swap for overwrite
-	if len(remoteParts) > 1 || (overwrite && existingID > 0) {
-		tx, err := database.DB.Beginx()
-		if err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_tx: "+err.Error(), "")
-			return
-		}
-		defer tx.Rollback()
-
-		if len(remoteParts) > 1 {
-			for i, p := range remoteParts {
-				_, err = tx.Exec(
-					"INSERT INTO file_parts (file_id, message_id, part_index, size) VALUES (?, ?, ?, ?)",
-					fileID, p.msgID, i, p.partSize,
-				)
-				if err != nil {
-					UpdateTask(taskID, "error", 0, "err_db_part_insert: "+err.Error(), "")
-					return
-				}
-			}
-		}
-
-		if overwrite && existingID > 0 {
-			// Identify messages to delete from Telegram BEFORE deleting the old record
-			msgIDsToDelete, _ := database.GetOrphanedMessages([]int{existingID})
-
-			// Delete old record
-			tx.Exec("DELETE FROM files WHERE id = ?", existingID)
-
-			// Rename new record to final name
-			tx.Exec("UPDATE files SET message_id = ?, size = ?, filename = ? WHERE id = ?", firstMsgID, totalUploaded, filename, fileID)
-
-			// Clean up old messages in background
-			if len(msgIDsToDelete) > 0 {
-				go DeleteMessages(context.Background(), cfg, msgIDsToDelete)
-			}
-
-			// Clean up old thumbnail if not used by other files
-			if existingThumb != nil {
-				var count int
-				database.RODB.Get(&count, "SELECT COUNT(*) FROM files WHERE thumb_path = ?", *existingThumb)
-				if count == 0 {
-					os.Remove(*existingThumb)
-				}
-			}
-
-			uniqueFilename = filename // For task update
-		} else {
-			tx.Exec("UPDATE files SET message_id = ?, size = ? WHERE id = ?", firstMsgID, totalUploaded, fileID)
-		}
-
-		if err := tx.Commit(); err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_commit: "+err.Error(), "")
-			return
-		}
-	} else {
-		_, err := database.DB.Exec("UPDATE files SET message_id = ?, size = ? WHERE id = ?", firstMsgID, totalUploaded, fileID)
-		if err != nil {
-			UpdateTask(taskID, "error", 0, "err_db_update: "+err.Error(), "")
-			return
-		}
+	if uploadScope != "" && currentOverwriteScope(cfg) != uploadScope {
+		UpdateTask(taskID, "error", 0, "storage_scope_changed", owner)
+		return
 	}
+	// Metadata and cleanup tickets commit atomically. No old Telegram
+	// message is deleted until this transaction returns successfully.
+	job, finalizeErr := finalizeUploadMetadata(ctx, uploadMetadata{
+		fileID: fileID, oldID: existingID, name: uniqueFilename,
+		originalName: filename, owner: owner, path: path, size: totalUploaded,
+		parts: remoteParts, storageScope: uploadScope,
+	})
+	if finalizeErr != nil {
+		UpdateTask(taskID, "error", 0, "err_db_finalize: "+finalizeErr.Error(), owner)
+		return
+	}
+	success = true
+	if overwrite && existingID > 0 {
+		uniqueFilename = filename
+	}
+	startCommittedCleanup(cfg, job)
 
 	// Note: Remote uploads usually don't have a local file for thumbnail generation
 	// unless we download it first. Since this is a streaming upload, we skip local thumb for now.
 	// But we signal done so the UI refreshes.
 	UpdateTaskWithFileID(taskID, "done", 100, "", fileID, uniqueFilename, owner)
-	success = true
 }
 
 // ProcessCompleteUploadSync is the synchronous version for the Upload API.
 // ProcessCompleteUploadSync is the synchronous version for the Upload API.
 func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, overwrite bool, owner string) (fileID int64, finalName string, err error) {
+	return processCompleteUploadSync(ctx, filePath, filename, path, mimeType, taskID, cfg, overwrite, owner, nil, uploadPartsCore)
+}
+
+// ProcessFileRequestUpload is a restricted uploader: never recreates a folder,
+// overwrites existing files or generates thumbnails from anonymous input.
+func ProcessFileRequestUpload(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, owner string, guard func(*database.WrappedTx) error) (int64, string, error) {
+	if guard == nil {
+		return 0, "", fmt.Errorf("missing file request guard")
+	}
+	return processCompleteUploadSync(ctx, filePath, filename, path, mimeType, taskID, cfg, false, owner, guard, uploadPartsCore)
+}
+
+func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, overwrite bool, owner string, guard func(*database.WrappedTx) error, sendParts func(context.Context, io.ReaderAt, int64, string, int, *config.Config, *parallelProgressTracker) ([]partResult, error)) (fileID int64, finalName string, err error) {
 	if taskID != "" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
@@ -1309,7 +1220,9 @@ func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		}()
 	}
 
-	database.EnsureFoldersExist(path, owner)
+	if guard == nil {
+		database.EnsureFoldersExist(path, owner)
+	}
 
 	// Wait for a slot in the upload queue
 	select {
@@ -1320,19 +1233,17 @@ func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		return 0, "", fmt.Errorf("upload cancelled while waiting for queue")
 	}
 
+	uploadScope := currentOverwriteScope(cfg)
 	// Handle overwriting: identify old record to be replaced later
 	var existingID int
-	var existingThumb *string
 	if overwrite {
-		database.RODB.QueryRow("SELECT id, thumb_path FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL", path, filename, owner).Scan(&existingID, &existingThumb)
+		database.RODB.QueryRow("SELECT id FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL AND COALESCE(message_id,0)>0", path, filename, owner).Scan(&existingID)
 	}
 
 	// Serialize filename uniqueness check + DB insert to prevent TOCTOU races.
 	unlockInsert := database.AcquireFileInsertLock(owner, path)
-	uniqueFilename := filename
-	if !overwrite || existingID == 0 {
-		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-	}
+	// Keep the original row and reserve a separate provisional name.
+	uniqueFilename := database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
 
 	fileInfo, _ := os.Stat(filePath)
 	var fileSize int64
@@ -1358,13 +1269,13 @@ func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 	}
 
 	success := false
+	reservedFileID := fileID
 	var uploadedMsgIDs []int
 	defer func() {
 		if !success {
-			if len(uploadedMsgIDs) > 0 {
-				go DeleteMessages(context.Background(), cfg, uploadedMsgIDs)
+			if err := discardProvisionalUpload(cfg, uploadScope, reservedFileID, owner, path, uploadedMsgIDs); err != nil {
+				log.Printf("[Upload] provisional cleanup retained for review: %v", err)
 			}
-			database.DB.Exec("DELETE FROM files WHERE id = ?", fileID)
 		}
 	}()
 
@@ -1389,7 +1300,7 @@ func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		}
 	}
 
-	parts, uploadFailed := uploadPartsCore(ctx, f, fileSize, uniqueFilename, numParts, cfg, progressTracker)
+	parts, uploadFailed := sendParts(ctx, f, fileSize, uniqueFilename, numParts, cfg, progressTracker)
 
 	for _, p := range parts {
 		if p.msgID > 0 {
@@ -1401,60 +1312,29 @@ func ProcessCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		return 0, "", fmt.Errorf("upload parallel parts: %w", uploadFailed)
 	}
 
-	firstMsgID := parts[0].msgID
-
-	if numParts > 1 || (overwrite && existingID > 0) {
-		tx, err := database.DB.Beginx()
-		if err != nil {
-			return 0, "", fmt.Errorf("db tx begin: %w", err)
-		}
-		defer tx.Rollback()
-
-		if numParts > 1 {
-			for i, p := range parts {
-				_, err = tx.Exec(
-					"INSERT INTO file_parts (file_id, message_id, part_index, size) VALUES (?, ?, ?, ?)",
-					fileID, p.msgID, i, p.partSize,
-				)
-				if err != nil {
-					return 0, "", fmt.Errorf("db part insert %d: %w", i+1, err)
-				}
-			}
-		}
-
-		if overwrite && existingID > 0 {
-			msgIDsToDelete, _ := database.GetOrphanedMessages([]int{existingID})
-			tx.Exec("DELETE FROM files WHERE id = ?", existingID)
-			tx.Exec("UPDATE files SET message_id = ?, filename = ? WHERE id = ?", firstMsgID, filename, fileID)
-
-			if len(msgIDsToDelete) > 0 {
-				go DeleteMessages(context.Background(), cfg, msgIDsToDelete)
-			}
-
-			if existingThumb != nil {
-				var count int
-				database.RODB.Get(&count, "SELECT COUNT(*) FROM files WHERE thumb_path = ?", *existingThumb)
-				if count == 0 {
-					os.Remove(*existingThumb)
-				}
-			}
-		} else {
-			tx.Exec("UPDATE files SET message_id = ? WHERE id = ?", firstMsgID, fileID)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return 0, "", fmt.Errorf("db tx commit: %w", err)
-		}
-	} else {
-		_, err = database.DB.Exec("UPDATE files SET message_id = ? WHERE id = ?", firstMsgID, fileID)
-		if err != nil {
-			return 0, "", fmt.Errorf("db update message_id: %w", err)
-		}
+	if uploadScope != "" && currentOverwriteScope(cfg) != uploadScope {
+		return 0, "", fmt.Errorf("telegram storage changed during upload")
 	}
-
+	// Metadata and cleanup tickets commit atomically. No old Telegram
+	// message is deleted until this transaction returns successfully.
+	job, finalizeErr := finalizeUploadMetadata(ctx, uploadMetadata{
+		fileID: fileID, oldID: existingID, name: uniqueFilename,
+		originalName: filename, owner: owner, path: path, size: fileSize,
+		parts: parts, storageScope: uploadScope, guard: guard,
+	})
+	if finalizeErr != nil {
+		return 0, "", finalizeErr
+	}
 	success = true
+	if overwrite && existingID > 0 {
+		uniqueFilename = filename
+	}
+	startCommittedCleanup(cfg, job)
 
-	localThumb := utils.CreateLocalThumbnail(filePath, mimeType, cfg.FFMPEGPath)
+	var localThumb *string
+	if guard == nil {
+		localThumb = utils.CreateLocalThumbnail(filePath, mimeType, cfg.FFMPEGPath)
+	}
 	if localThumb != nil {
 		database.DB.Exec("UPDATE files SET thumb_path = ? WHERE id = ?", *localThumb, fileID)
 	}
@@ -1507,9 +1387,12 @@ func DeleteMessages(ctx context.Context, cfg *config.Config, msgIDs []int) error
 	}
 
 	// 1. Try deleting using the main user account client
+	var lastErr error
 	if Client != nil {
 		if err := deleteMessagesWithClient(ctx, Client.API(), cfg.LogGroupID, msgIDs); err == nil {
 			return nil
+		} else {
+			lastErr = err
 		}
 	}
 
@@ -1523,7 +1406,6 @@ func DeleteMessages(ctx context.Context, cfg *config.Config, msgIDs []int) error
 	}
 	BotPoolMu.RUnlock()
 
-	var lastErr error
 	for _, botAPI := range botClients {
 		if err := deleteMessagesWithClient(ctx, botAPI, cfg.LogGroupID, msgIDs); err == nil {
 			return nil
@@ -1535,9 +1417,15 @@ func DeleteMessages(ctx context.Context, cfg *config.Config, msgIDs []int) error
 	if lastErr != nil {
 		return fmt.Errorf("failed to delete messages with all clients: %w", lastErr)
 	}
-	return nil
+	return fmt.Errorf("no authorized Telegram client available for deletion")
 }
 func GetActiveTasks(username string) map[string]*UploadStatus {
+	return GetTasksForOwner(username, nil)
+}
+
+// GetTasksForOwner returns active tasks and terminal snapshots only for IDs
+// explicitly requested by the same owner. A missing ID is not a success.
+func GetTasksForOwner(username string, known map[string]struct{}) map[string]*UploadStatus {
 	TaskMutex.Lock()
 	defer TaskMutex.Unlock()
 
@@ -1551,9 +1439,17 @@ func GetActiveTasks(username string) map[string]*UploadStatus {
 		// made a fresh page load rehydrate them as if they were in progress.
 		switch status.Status {
 		case "done", "error", "cancelled":
-			continue
+			if _, requested := known[id]; !requested {
+				continue
+			}
 		}
-		tasks[id] = status
+		// The HTTP response serializes after this mutex is released.
+		snapshot := *status
+		if status.GoogleImport != nil {
+			meta := *status.GoogleImport
+			snapshot.GoogleImport = &meta
+		}
+		tasks[id] = &snapshot
 	}
 	return tasks
 }
@@ -1708,19 +1604,17 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 		return 0, "", fmt.Errorf("cancelled while waiting for upload slot")
 	}
 
+	uploadScope := currentOverwriteScope(cfg)
 	// Handle overwriting: identify old record to be replaced later
 	var existingID int
-	var existingThumb *string
 	if overwrite {
-		database.RODB.QueryRow("SELECT id, thumb_path FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL", path, filename, owner).Scan(&existingID, &existingThumb)
+		database.RODB.QueryRow("SELECT id FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL AND COALESCE(message_id,0)>0", path, filename, owner).Scan(&existingID)
 	}
 
 	// Serialize filename uniqueness check + DB insert to prevent TOCTOU races.
 	unlockInsert := database.AcquireFileInsertLock(owner, path)
-	uniqueFilename := filename
-	if !overwrite || existingID == 0 {
-		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-	}
+	// Keep the original row and reserve a separate provisional name.
+	uniqueFilename := database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
 
 	var fileID int64
 	var dbErr error
@@ -1745,10 +1639,9 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 	var uploadedMsgIDs []int
 	defer func() {
 		if !success {
-			if len(uploadedMsgIDs) > 0 {
-				go DeleteMessages(context.Background(), cfg, uploadedMsgIDs)
+			if err := discardProvisionalUpload(cfg, uploadScope, fileID, owner, path, uploadedMsgIDs); err != nil {
+				log.Printf("[Upload] provisional cleanup retained for review: %v", err)
 			}
-			database.DB.Exec("DELETE FROM files WHERE id = ?", fileID)
 		}
 	}()
 
@@ -1761,14 +1654,9 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 
 	partIndex := 0
 	totalUploaded := int64(0)
-	var firstMsgID int
 	var lastPartSize int64
 
-	type remotePart struct {
-		msgID    int
-		partSize int64
-	}
-	var remoteParts []remotePart
+	var remoteParts []partResult
 
 	for {
 		partFilename := uniqueFilename
@@ -1845,11 +1733,8 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 				lastPartSize = pr.N
 				totalUploaded += lastPartSize
 				uploadedMsgIDs = append(uploadedMsgIDs, msgID)
-				if partIndex == 0 {
-					firstMsgID = msgID
-				}
 
-				remoteParts = append(remoteParts, remotePart{
+				remoteParts = append(remoteParts, partResult{
 					msgID:    msgID,
 					partSize: lastPartSize,
 				})
@@ -1875,54 +1760,23 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 		}
 	}
 
-	// Finalize record: update message_id and handle name swap for overwrite
-	if len(remoteParts) > 1 || (overwrite && existingID > 0) {
-		tx, err := database.DB.Beginx()
-		if err != nil {
-			return 0, "", fmt.Errorf("db tx begin: %w", err)
-		}
-		defer tx.Rollback()
-
-		if len(remoteParts) > 1 {
-			for i, p := range remoteParts {
-				_, err = tx.Exec(
-					"INSERT INTO file_parts (file_id, message_id, part_index, size) VALUES (?, ?, ?, ?)",
-					fileID, p.msgID, i, p.partSize,
-				)
-				if err != nil {
-					return 0, "", fmt.Errorf("db part insert %d: %w", i+1, err)
-				}
-			}
-		}
-
-		if overwrite && existingID > 0 {
-			// Identify messages to delete from Telegram BEFORE deleting the old record
-			msgIDsToDelete, _ := database.GetOrphanedMessages([]int{existingID})
-
-			// Delete old record
-			tx.Exec("DELETE FROM files WHERE id = ?", existingID)
-
-			// Rename new record to final name
-			tx.Exec("UPDATE files SET message_id = ?, size = ?, filename = ? WHERE id = ?", firstMsgID, totalUploaded, filename, fileID)
-
-			// Clean up old messages in background
-			if len(msgIDsToDelete) > 0 {
-				go DeleteMessages(context.Background(), cfg, msgIDsToDelete)
-			}
-		} else {
-			tx.Exec("UPDATE files SET message_id = ?, size = ? WHERE id = ?", firstMsgID, totalUploaded, fileID)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return 0, "", fmt.Errorf("db tx commit: %w", err)
-		}
-	} else {
-		_, err := database.DB.Exec("UPDATE files SET message_id = ?, size = ? WHERE id = ?", firstMsgID, totalUploaded, fileID)
-		if err != nil {
-			return 0, "", fmt.Errorf("db update message_id: %w", err)
-		}
+	if uploadScope != "" && currentOverwriteScope(cfg) != uploadScope {
+		return 0, "", fmt.Errorf("telegram storage changed during upload")
 	}
-
+	// Metadata and cleanup tickets commit atomically. No old Telegram
+	// message is deleted until this transaction returns successfully.
+	job, finalizeErr := finalizeUploadMetadata(ctx, uploadMetadata{
+		fileID: fileID, oldID: existingID, name: uniqueFilename,
+		originalName: filename, owner: owner, path: path, size: totalUploaded,
+		parts: remoteParts, storageScope: uploadScope,
+	})
+	if finalizeErr != nil {
+		return 0, "", finalizeErr
+	}
 	success = true
+	if overwrite && existingID > 0 {
+		uniqueFilename = filename
+	}
+	startCommittedCleanup(cfg, job)
 	return fileID, uniqueFilename, nil
 }

@@ -53,7 +53,7 @@
 * 🗄️ **Multi-Database**: Supports **SQLite**, **MySQL**, and **PostgreSQL** for enterprise-scale needs.
 * 🗑️ **Trash Bin**: Recover deleted files and protect data from accidental removal.
 * 🔒 **Protected Shares**: Set password protection for shared files and folders.
-* 🛡️ **Auto Backup**: Daily automated backups of database and thumbnails to Telegram.
+* 🛡️ **Backup and restore**: Legacy automatic Telegram backups and in-app restore are disabled to protect data. This build does not yet provide the new encrypted multipart backup and offline restore workflow. Administrators should maintain protected, independently verified copies of the database and matching encryption key.
 * 🌐 **Multi-language**: Supports English, Vietnamese, Chinese, Japanese, Russian, and more.
 
 ---

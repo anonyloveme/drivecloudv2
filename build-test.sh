@@ -32,6 +32,9 @@ echo "===> Cleaning old builds..."
 rm -rf build
 mkdir -p build
 
+echo "===> Building frontend assets..."
+make frontend frontend-next
+
 echo "===> Building & Compressing..."
 
 for GOOS in linux darwin windows; do

@@ -74,7 +74,7 @@ const toneCls = computed(() => TONE_CLASSES[props.tone] ?? TONE_CLASSES.indigo)
 </script>
 
 <template>
-  <header class="flex shrink-0 flex-wrap items-center gap-3">
+  <header class="flex min-w-0 w-full shrink-0 flex-wrap items-center gap-3">
     <div class="flex min-w-0 items-start gap-3">
       <!-- Ô icon màu: điểm nhận diện của từng mục -->
       <span
@@ -95,7 +95,7 @@ const toneCls = computed(() => TONE_CLASSES[props.tone] ?? TONE_CLASSES.indigo)
         </p>
 
         <h1
-          class="flex items-center gap-2 truncate font-semibold leading-7 tracking-[-0.01em] text-slate-900 dark:text-white"
+          class="flex items-center gap-2 break-words font-semibold leading-7 [overflow-wrap:anywhere] tracking-[-0.01em] text-slate-900 dark:text-white"
           :class="compact ? 'text-[19px]' : 'text-[22px]'"
         >
           {{ title }}

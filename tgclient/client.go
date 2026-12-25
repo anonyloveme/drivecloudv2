@@ -35,6 +35,13 @@ import (
 	"github.com/gotd/td/tg"
 )
 
+// Tie the verified Telegram account to the exact client that returned its
+// identity; a reconfiguration must never replay an old deletion on a new client.
+type storageIdentity struct {
+	client *telegram.Client
+	userID int64
+}
+
 var (
 	Client  *telegram.Client
 	BotPool []BotInstance
@@ -48,9 +55,10 @@ var (
 	botPeers   sync.Map // Map of bot index to resolved peer
 	BotPoolMu  sync.RWMutex
 
-	mainAuthorized int32
-	mainRunning    int32
-	systemReady    int32
+	mainAuthorized      int32
+	mainStorageIdentity atomic.Pointer[storageIdentity]
+	mainRunning         int32
+	systemReady         int32
 
 	Dispatcher = tg.NewUpdateDispatcher()
 	tgMu       sync.Mutex
@@ -60,9 +68,9 @@ var (
 	// when a user sends a large album or many files at once.
 	botFileWorkers = make(chan struct{}, 16)
 
-	AppConfig *config.Config
+	AppConfig            *config.Config
 	UserbotCooldownUntil time.Time
-	initializationDone int32
+	initializationDone   int32
 )
 
 func IsAuthorized() bool {
@@ -94,6 +102,7 @@ func SetSystemReady(ready bool) {
 		atomic.StoreInt32(&systemReady, 1)
 	} else {
 		atomic.StoreInt32(&systemReady, 0)
+		ordinaryLocations.clear()
 	}
 }
 
@@ -314,6 +323,8 @@ func stopClientUnlocked() {
 		tgCancel = nil
 	}
 	atomic.StoreInt32(&systemReady, 0)
+	mainStorageIdentity.Store(nil)
+	resetOrdinaryReadConfig("")
 	atomic.StoreInt32(&initializationDone, 0)
 }
 
@@ -324,6 +335,7 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 	AppConfig = cfg
 
 	stopClientUnlocked() // Stop previous client if running
+	resetOrdinaryReadConfig(cfg.LogGroupID)
 	tgCtx, tgCancel = context.WithCancel(context.Background())
 	Dispatcher = tg.NewUpdateDispatcher()
 
@@ -428,10 +440,19 @@ func Run(ctx context.Context, cfg *config.Config, cb func(ctx context.Context) e
 
 			atomic.StoreInt32(&mainAuthorized, 1)
 
-			// Detect Telegram account status
-			api := Client.API()
+			// Detect Telegram account status, using the exact client whose
+			// identity is verified. A replacement client invalidates the proof.
+			tgMu.Lock()
+			identityClient := Client
+			tgMu.Unlock()
+			api := identityClient.API()
 			fullUser, _ := api.UsersGetFullUser(ctx, &tg.InputUserSelf{})
 			if fullUser != nil {
+				tgMu.Lock()
+				if Client == identityClient && ctx.Err() == nil {
+					mainStorageIdentity.Store(&storageIdentity{client: identityClient, userID: fullUser.FullUser.ID})
+				}
+				tgMu.Unlock()
 				isPremium := false
 				for _, u := range fullUser.Users {
 					if user, ok := u.(*tg.User); ok {
@@ -542,7 +563,7 @@ func VerifyLogGroup(ctx context.Context, cfg *config.Config) error {
 	}
 
 	sender := message.NewSender(mainApi)
-		_, err = sender.To(peer).Text(ctx, "🚀 Drive is starting...\nConnectivity check: OK")
+	_, err = sender.To(peer).Text(ctx, "🚀 Drive is starting...\nConnectivity check: OK")
 	if err != nil {
 		return fmt.Errorf("could not send test message to log group: %w", err)
 	}
@@ -735,6 +756,7 @@ func UpdateBotPool(cfg *config.Config, newTokens []string) {
 	BotPoolMu.Lock()
 	defer BotPoolMu.Unlock()
 
+	invalidateChangedReadGroup(cfg)
 	AppConfig = cfg
 
 	log.Println("Updating Bot Pool dynamically...")

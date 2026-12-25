@@ -32,6 +32,7 @@ import PasskeysSection from '../components/PasskeysSection.vue'
 import TelegramSection from '../components/TelegramSection.vue'
 import GDriveSection from '../components/GDriveSection.vue'
 import PageHero from '@/shared/components/PageHero.vue'
+import MigrationReviewNotice from '../components/MigrationReviewNotice.vue'
 
 const { t } = useI18n()
 const { isAdmin, setAdmin } = useAdmin()
@@ -136,8 +137,8 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
 </script>
 
 <template>
-  <div class="no-scrollbar h-full overflow-y-auto">
-    <div class="mx-auto flex max-w-6xl flex-col gap-5 p-4 md:p-6">
+  <div class="no-scrollbar h-full min-w-0 w-full overflow-y-auto">
+    <div class="workspace-fluid flex flex-col gap-4 p-4 md:p-6">
       <PageHero
         :title="t('settings_label')"
         :subtitle="t('settings_desc')"
@@ -152,19 +153,20 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
           </span>
         </template>
       </PageHero>
+      <MigrationReviewNotice v-if="isAdmin === true" />
 
-      <div class="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
+      <div class="workspace-settings-grid min-w-0">
         <!-- Tab rail: trên mobile cuộn ngang. Bọc ngoài để thêm bóng mờ mép phải
              báo hiệu còn tab chưa nhìn thấy (nếu không người dùng tưởng đã hết tab). -->
         <div class="relative min-w-0">
           <nav
             ref="tabRail"
-            class="app-card no-scrollbar flex h-max gap-1 overflow-x-auto p-2 lg:flex-col lg:overflow-visible"
+            class="app-card no-scrollbar flex h-max gap-1 overflow-x-auto p-2 xl:flex-col xl:overflow-visible"
           >
           <button
             v-for="tab in visibleTabs"
             :key="tab.key"
-            class="flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-bold transition-all lg:min-h-0 lg:w-full"
+            class="flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-bold transition-all xl:w-full"
             :class="
               activeTab === tab.key
                 ? 'bg-linear-to-r from-primary-500 to-primary-600 text-white shadow-md shadow-primary-500/25'
@@ -179,12 +181,12 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
           <!-- Bóng mờ báo hiệu còn tab bên phải (chỉ mobile) -->
           <div
             v-if="hasMoreTabsRight"
-            class="pointer-events-none absolute inset-y-0 right-0 w-10 rounded-r-2xl bg-linear-to-l from-white to-transparent lg:hidden dark:from-slate-900"
+            class="pointer-events-none absolute inset-y-0 right-0 w-10 rounded-r-2xl bg-linear-to-l from-white to-transparent xl:hidden dark:from-slate-900"
           />
         </div>
 
         <!-- Content -->
-        <section class="app-card min-h-[420px] min-w-0 overflow-x-hidden p-5 md:p-6">
+        <section class="app-card min-w-0 overflow-x-hidden p-4 md:p-6">
           <div class="mb-5 flex items-center gap-3 border-b border-slate-100 pb-4 dark:border-white/10">
             <span
               class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300"

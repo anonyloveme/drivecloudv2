@@ -35,7 +35,8 @@ func serveIndex(c *gin.Context) {
 
 func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(cfg *config.Config), restartApp func()) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
-	r := gin.Default()
+	r := gin.New()
+	r.Use(redactedRequestLogger(), redactedRecovery())
 	r.SetTrustedProxies([]string{"127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"})
 	r.RedirectTrailingSlash = false
 
@@ -121,9 +122,19 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 
 	// /s/:token — public share landing (SPA handles password/content)
 	r.GET("/s/:token", func(c *gin.Context) {
+		publicShareHeaders(c)
 		setCSRFCookie(c)
 		serveIndex(c)
 	})
+
+	// Upload-only links deliberately have no read or download routes.
+	r.GET("/r/:token", func(c *gin.Context) {
+		c.Header("Referrer-Policy", "no-referrer")
+		serveIndex(c)
+	})
+	r.GET("/r/:token/meta", h.handleFileRequestMeta)
+	r.POST("/r/:token/verify", h.handleVerifyFileRequest)
+	r.POST("/r/:token/upload", h.handleFileRequestUpload)
 
 	// v2 auth/setup SPA pages. Explicit routes (instead of the NoRoute HTML
 	// fallback) so fetch()/curl also get the shell and the CSRF cookie.
@@ -144,7 +155,7 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 	// ──────────────────────────────────────────────
 	// POST endpoints (unchanged business logic)
 	// ──────────────────────────────────────────────
-	r.POST("/setup", csrfMiddleware(), h.handlePostSetup)
+	r.POST("/setup", csrfMiddleware(), h.setupLease.guardAdminCreation(), h.handlePostSetup)
 	r.POST("/login", h.handlePostLogin)
 	r.POST("/logout", csrfMiddleware(), h.handleLogout)
 	r.POST("/reset-admin", csrfMiddleware(), h.handlePostResetAdmin)
@@ -158,18 +169,18 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 	// credentials, the log group or restart an initialised instance.
 	// ──────────────────────────────────────────────
 	canSetup := setupAuthMiddleware()
-	r.POST("/api/setup/config", csrfMiddleware(), canSetup, h.handleSetupConfig)
-	r.POST("/api/setup/tg/phone", csrfMiddleware(), canSetup, h.handleSetupTGPhone)
-	r.POST("/api/setup/tg/qr", csrfMiddleware(), canSetup, h.handleSetupTGQR)
-	r.GET("/api/setup/tg/qr/image", h.handleSetupTGQRImage)
-	r.POST("/api/setup/tg/code", csrfMiddleware(), canSetup, h.handleSetupTGCode)
-	r.POST("/api/setup/tg/password", csrfMiddleware(), canSetup, h.handleSetupTGPassword)
-	r.POST("/api/setup/tg/cancel", csrfMiddleware(), canSetup, h.handleSetupTGCancel)
-	r.POST("/api/setup/tg/test-log-group", csrfMiddleware(), canSetup, h.handleSetupTGTestLogGroup)
+	r.POST("/api/setup/config", csrfMiddleware(), canSetup, h.setupLease.gate(true, false, false), h.handleSetupConfig)
+	r.POST("/api/setup/tg/phone", csrfMiddleware(), canSetup, h.setupLease.gate(true, true, false), h.handleSetupTGPhone)
+	r.POST("/api/setup/tg/qr", csrfMiddleware(), canSetup, h.setupLease.gate(true, true, false), h.handleSetupTGQR)
+	r.GET("/api/setup/tg/qr/image", canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGQRImage)
+	r.POST("/api/setup/tg/code", csrfMiddleware(), canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGCode)
+	r.POST("/api/setup/tg/password", csrfMiddleware(), canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGPassword)
+	r.POST("/api/setup/tg/cancel", csrfMiddleware(), canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGCancel)
+	r.POST("/api/setup/tg/test-log-group", csrfMiddleware(), canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGTestLogGroup)
 	r.POST("/api/setup/tg/verify-bots", csrfMiddleware(), canSetup, h.handleSetupTGVerifyBots)
-	r.POST("/api/setup/restart", csrfMiddleware(), canSetup, h.handleSetupRestart)
+	r.POST("/api/setup/restart", csrfMiddleware(), canSetup, h.setupLease.gate(false, false, true), h.handleSetupRestart)
 	r.GET("/api/system/status", h.handleSystemStatus)
-	r.GET("/api/setup/tg/status", h.handleSetupTGStatus)
+	r.GET("/api/setup/tg/status", canSetup, h.setupLease.gate(false, false, true), h.handleSetupTGStatus)
 
 	// ──────────────────────────────────────────────
 	// Public Upload API (unchanged)
@@ -191,10 +202,10 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 	// ──────────────────────────────────────────────
 	r.GET("/s/:token/api/files", h.handleGetSharedFolderFiles)
 	r.GET("/s/:token/meta", h.handleGetSharedFileMeta)
-	r.GET("/s/:token/download", h.handleDownloadSharedFile)
-	r.POST("/s/:token/dl", h.handleDownloadSharedFile)
+	r.GET("/s/:token/download", publicRateLimit(), h.handleDownloadSharedFile)
+	r.POST("/s/:token/dl", publicRateLimit(), h.handleDownloadSharedFile)
 	r.GET("/s/:token/thumb", h.handleGetSharedThumb)
-	r.POST("/s/:token/verify", h.handleVerifySharePassword)
+	r.POST("/s/:token/verify", shareVerifyRateLimit(), h.handleVerifySharePassword)
 	r.GET("/s/:token/file/:id/thumb", h.handleGetSharedFileThumbInFolder)
 
 	// Heavy public endpoints — rate-limited
@@ -225,7 +236,13 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 	api := r.Group("/api")
 	api.Use(authMiddleware())
 	api.Use(csrfMiddleware())
+	registerVaultRoutes(api, cfg)
 	{
+		api.POST("/folders/:id/file-requests", h.handleCreateFileRequest)
+		api.GET("/folders/:id/file-requests", h.handleListFileRequests)
+		api.PATCH("/file-requests/:token", h.handleEditFileRequest)
+		api.DELETE("/file-requests/:token", h.handleRevokeFileRequest)
+
 		// Passkey Management
 		api.GET("/passkey/register/begin", RegisterPasskeyBegin)
 		api.POST("/passkey/register/finish", RegisterPasskeyFinish)
@@ -245,6 +262,7 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 		api.POST("/settings/child-s3", h.handlePostChildS3)
 		api.GET("/settings/user", h.handleGetUserSettings)
 		api.GET("/settings/admin", h.handleGetAdminSettings)
+		api.GET("/settings/migration-status", h.handleGetMigrationStatus)
 		api.GET("/settings/bot-user", h.handleGetBotUserSettings)
 		api.POST("/settings/bot-user", h.handlePostBotUserSettings)
 		api.POST("/settings/user/theme", h.handlePostUserTheme)
@@ -266,6 +284,10 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 		api.DELETE("/users/:username", h.handleDeleteUser)
 		api.POST("/users/:username/reset-pass", h.handlePostUserResetPass)
 
+		// Smart Home / Activity (owner-scoped, read-only)
+		api.GET("/home", h.handleDriveHome)
+		api.GET("/activity", h.handleDriveActivity)
+		api.GET("/storage-history", h.handleDriveStorageHistory)
 		// Files & Folders
 		api.GET("/files", h.handleGetFiles)
 		api.GET("/search", h.handleSearch)
@@ -294,6 +316,8 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 		api.GET("/files/:id/epub/meta", h.handleGetEpubMeta)
 		api.GET("/files/:id/epub/resource/*path", h.handleGetEpubResource)
 		api.HEAD("/files/:id/epub/resource/*path", h.handleGetEpubResource)
+		api.GET("/files/:id/epub/resource-v2/*path", h.handleGetEpubResource)
+		api.HEAD("/files/:id/epub/resource-v2/*path", h.handleGetEpubResource)
 		api.GET("/progress/:task_id", h.handleGetProgress)
 		api.GET("/upload/check/:task_id", h.handleGetUploadCheck)
 		api.POST("/upload/check-exists", h.handlePostCheckExists)
@@ -355,7 +379,7 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 		}
 
 		// Do NOT serve SPA for API/file protocol paths
-		prefixes := []string{"/api/", "/webdav", "/s3", "/download/", "/dl/", "/static/"}
+		prefixes := []string{"/api/", "/r/", "/webdav", "/s3", "/download/", "/dl/", "/static/"}
 		for _, p := range prefixes {
 			if strings.HasPrefix(path, p) {
 				c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "not found"})

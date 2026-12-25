@@ -8,7 +8,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Artplayer from 'artplayer'
 import type { Setting, SettingOption, Subtitle } from 'artplayer'
-import { streamUrl } from '@/features/files/api/filesApi'
+import { downloadUrl, streamUrl } from '@/features/files/api/filesApi'
+import { escapeMediaLabel, mediaFailureText, mediaPlaybackFailure, type MediaPlaybackFailure } from '../utils/mediaPlayback'
 import type { FileItem } from '@/shared/types'
 
 const props = defineProps<{
@@ -25,6 +26,8 @@ const props = defineProps<{
 const { t, locale } = useI18n()
 const container = ref<HTMLDivElement | null>(null)
 let player: Artplayer | null = null
+let localSubtitleUrl = ""
+const failure = ref<MediaPlaybackFailure | null>(null)
 
 const SUB_EXT = ['srt', 'vtt', 'ass']
 
@@ -57,7 +60,7 @@ const matchedSubs = computed(() => {
       return sb === videoBase || sb.startsWith(videoBase + '.')
     })
     .map((f) => ({
-      html: f.filename,
+      html: escapeMediaLabel(f.filename),
       url: streamUrl(f.id),
       type: ext(f.filename),
     }))
@@ -121,38 +124,48 @@ function buildSubtitleSetting(): Setting {
         input.accept = '.vtt,.srt,.ass'
         input.onchange = (e) => {
           const f = (e.target as HTMLInputElement).files?.[0]
-          if (!f) return
-          const url = URL.createObjectURL(f)
-          this.subtitle.switch(url, {
+          if (!f || player !== this) return
+          releaseLocalSubtitle()
+          localSubtitleUrl = URL.createObjectURL(f)
+          void this.subtitle.switch(localSubtitleUrl, {
             type: ext(f.name) as Subtitle['type'],
-            escape: false,
-          })
-          this.setting.update({ html: t('subtitles'), tooltip: f.name })
+            escape: true,
+          }).catch(() => {})
+          this.setting.update({ html: t('subtitles'), tooltip: escapeMediaLabel(f.name) })
         }
         input.click()
         return 'Loading...'
       }
       if (item.url) {
-        this.subtitle.switch(item.url as string, {
+        releaseLocalSubtitle()
+        void this.subtitle.switch(item.url as string, {
           type: item.type as Subtitle['type'],
-          escape: false,
-        })
+          escape: true,
+        }).catch(() => {})
         return item.html as string
       }
+      releaseLocalSubtitle()
       this.subtitle.show = false
       return t('subtitles_off')
     },
   }
 }
 
+function releaseLocalSubtitle() {
+  if (localSubtitleUrl) URL.revokeObjectURL(localSubtitleUrl)
+  localSubtitleUrl = ''
+}
+
 function destroy() {
   player?.destroy(false)
   player = null
+  releaseLocalSubtitle()
 }
 
 function init() {
   if (!container.value) return
   destroy()
+  failure.value = null
 
   const subs = matchedSubs.value
   const e = ext(props.file.filename)
@@ -163,7 +176,7 @@ function init() {
     url: streamUrl(props.file.id),
     lang: (lang === 'vi' ? 'vi' : 'en') as 'en',
     i18n: ART_I18N as never,
-    type: e === 'mkv' ? 'mp4' : e,
+    type: e,
     autoplay: true,
     fullscreen: true,
     fullscreenWeb: true,
@@ -189,14 +202,23 @@ function init() {
         fontSize: '20px',
         textShadow: '0 0 4px #000, 0 0 4px #000',
       },
-      escape: false,
+      escape: true,
     },
     settings: [buildSubtitleSetting()],
   })
 
-  player.on('ready', () => {
-    void player?.play()
+  const active = player
+  active.on('ready', () => {
+    // Autoplay restrictions are not a failed recording; the user can tap Play.
+    if (player === active) void active.play().catch(() => {})
   })
+  active.on('video:playing', () => {
+    if (player === active) failure.value = null
+  })
+  active.on('video:error', () => {
+    if (player === active) failure.value = mediaPlaybackFailure(active.video.error)
+  })
+
 }
 
 onMounted(init)
@@ -211,7 +233,14 @@ watch(locale, () => init())
 </script>
 
 <template>
-  <div class="flex h-full w-full items-center justify-center">
-    <div ref="container" class="h-full max-h-[85vh] w-full max-w-full" />
+  <div class="flex h-full w-full min-h-0 flex-col items-center justify-center gap-2">
+    <div v-if="failure" role="alert" class="w-full shrink-0 rounded-xl bg-slate-800 p-3 text-white">
+      <p class="text-sm">{{ mediaFailureText(String(locale), failure) }}</p>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <button v-if="failure !== 'unsupported'" type="button" class="min-h-11 rounded-lg bg-white/10 px-3 text-sm" @click="init">{{ t('retry') }}</button>
+        <a :href="downloadUrl(file.id)" class="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm">{{ t('download') }}</a>
+      </div>
+    </div>
+    <div ref="container" class="h-full min-h-0 max-h-[85vh] w-full max-w-full flex-1" />
   </div>
 </template>

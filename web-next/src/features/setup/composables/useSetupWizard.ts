@@ -2,7 +2,7 @@
  * useSetupWizard — state machine cho setup wizard.
  *
  * Thứ tự bắt buộc:
- *   API config → Telegram auth → Bot tokens → Log Group → Admin account → Restart
+ *   API config → Telegram auth → Log Group → Bot tokens → Admin account → Restart
  *
  * Backend chỉ cho phép verify-bots khi chưa có admin (hoặc khi phiên hiện tại
  * chính là admin), nên admin phải được tạo SAU bước xác minh bot + log group.
@@ -47,6 +47,8 @@ export function useSetupWizard() {
   const systemStatus = ref<SystemStatus | null>(null)
   const tgStatus = ref<TGStatus | null>(null)
   const transientError = ref('')
+  const finishFailure = ref<'' | 'restart' | 'timeout'>('')
+ const qrError = ref('')
 
   // API config state
   const apiId = ref('')
@@ -73,6 +75,11 @@ export function useSetupWizard() {
 
   // Polling
   let pollTimer: ReturnType<typeof setInterval> | null = null
+ let pollGeneration=0
+ let pollPending=false
+ let qrDeadline:ReturnType<typeof setTimeout>|null=null
+ let pollAbort:AbortController|null=null
+  let finishAbort: AbortController | undefined
 
   // ── Computed ──
   const currentAuthState = computed(() => tgStatus.value?.authState ?? 'none')
@@ -150,17 +157,30 @@ export function useSetupWizard() {
   }
 
   async function selectQRLogin() {
+    stopPolling()
     loading.value = true
     error.value = ''
+    qrError.value=''
+    tgStatus.value=null
+    step.value='qr-scan'
+    const generation=pollGeneration
     try {
-      await setupTGQR()
-      step.value = 'qr-scan'
+      await setupTGQR(AbortSignal.timeout(15000))
+      if(generation!==pollGeneration)return
+      loading.value=false
       startPolling()
     } catch (e: unknown) {
-      error.value = (e as { body?: { error?: string } }).body?.error ?? 'qr_failed'
+      if(generation!==pollGeneration)return
+      const status=(e as {status?:number}).status
+      qrError.value=status===403?'SETUP_SESSION_REQUIRED':'NETWORK_UNAVAILABLE'
     } finally {
-      loading.value = false
+      if(generation===pollGeneration)loading.value = false
     }
+  }
+
+  async function editApiCredentials(){
+    await cancelAuth()
+    step.value='api-config'
   }
 
   // ── Step 3: Phone → OTP ──
@@ -313,84 +333,141 @@ export function useSetupWizard() {
   }
 
   // ── Step 9: Finish ──
-  async function finishSetup() {
+  async function finishSetup(restart = true) {
+    if (finishAbort) return
+    const controller = new AbortController()
+    finishAbort = controller
     step.value = 'finishing'
     loading.value = true
     error.value = ''
+    finishFailure.value = ''
     try {
-      await setupRestart()
-      await pollUntilReady()
+      if (restart) {
+        try {
+          await setupRestart(AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
+        } catch {
+          if (!controller.signal.aborted) finishFailure.value = 'restart'
+          return
+        }
+      }
+      const ready = await pollUntilReady(controller.signal)
+      if (controller.signal.aborted) return
+      if (!ready) {
+        finishFailure.value = 'timeout'
+        return
+      }
       invalidateSystemStatus()
-      if (systemStatus.value) systemStatus.value.ready = true
       step.value = 'done'
-    } catch (e: unknown) {
-      error.value = (e as { body?: { error?: string } }).body?.error ?? 'restart_failed'
     } finally {
+      finishAbort = undefined
       loading.value = false
     }
   }
 
+  async function retryFinishSetup() {
+    await finishSetup(finishFailure.value === 'restart')
+  }
+
   // ── Cancel ──
   async function cancelAuth() {
+    stopPolling()
+    loading.value=false
     try {
       await setupTGCancel()
     } catch {
       /* ignore */
     }
-    stopPolling()
     step.value = 'login-method'
     tgStatus.value = null
     transientError.value = ''
+    qrError.value=''
     error.value = ''
   }
 
   // ── Polling ──
   function startPolling() {
     stopPolling()
-    pollTimer = setInterval(pollTGStatus, 2000)
+    const generation=pollGeneration
+    if(step.value==='qr-scan'){
+      qrDeadline=setTimeout(()=>{
+        if(generation===pollGeneration && step.value==='qr-scan' && !tgStatus.value?.qr_url){
+          qrError.value='QR_TIMEOUT';stopPolling()
+        }
+      },50000)
+    }
+    pollTimer=setInterval(()=>void pollTGStatus(generation),2000)
+    void pollTGStatus(generation)
   }
-
   function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer)
-      pollTimer = null
-    }
+    pollGeneration++
+    if(pollTimer)clearInterval(pollTimer)
+    if(qrDeadline)clearTimeout(qrDeadline)
+    pollTimer=null;qrDeadline=null
+    pollAbort?.abort();pollAbort=null;pollPending=false
   }
-
-  async function pollTGStatus() {
+  async function pollTGStatus(generation:number) {
+    if(generation!==pollGeneration||pollPending)return
+    pollPending=true
+    const controller=new AbortController()
+    pollAbort=controller
+    const deadline=setTimeout(()=>controller.abort(),8000)
     try {
-      const status = await setupTGStatus()
-      tgStatus.value = status
-      transientError.value = status.transient_error ?? ''
-
-      if (status.authorized || status.authState === 'success') {
-        stopPolling()
-        // Log Group comes before bot tokens now.
-        step.value = 'log-group'
-      } else if (status.authState === 'password' || status.authState === 'password_error') {
-        step.value = 'two-factor'
-      } else if (status.authState === 'code' || status.authState === 'code_error') {
-        step.value = 'otp-code'
+      const status=await setupTGStatus(controller.signal)
+      if(generation!==pollGeneration)return
+      tgStatus.value=status
+      transientError.value=status.transient_error??''
+      if(status.error){
+        const codes=['API_ID_INVALID','API_HASH_INVALID','API_ID_PUBLISHED_FLOOD','NETWORK_UNAVAILABLE','QR_TIMEOUT','FLOOD_WAIT','AUTH_FAILED','USER_CANCELLED','SESSION_REPLACED']
+        const safe=codes.includes(status.error)?status.error:'AUTH_FAILED'
+        if(step.value==='qr-scan')qrError.value=safe
+        else error.value=safe
+        stopPolling();return
       }
-    } catch {
-      /* ignore transient polling errors */
+      if(status.authorized||status.authState==='success'){
+        stopPolling();step.value='log-group'
+      }else if(status.authState==='password'||status.authState==='password_error'){
+        step.value='two-factor'
+        if(qrDeadline){clearTimeout(qrDeadline);qrDeadline=null}
+      }else if(status.authState==='code'||status.authState==='code_error'){
+        step.value='otp-code'
+      }else if(status.qr_url&&qrDeadline){
+        clearTimeout(qrDeadline);qrDeadline=null
+      }
+    }catch(e:unknown){
+      if(generation!==pollGeneration)return
+      if((e as {status?:number}).status===403){
+        if(step.value==='qr-scan')qrError.value='SETUP_SESSION_REQUIRED'
+        else error.value='SETUP_SESSION_REQUIRED'
+        stopPolling()
+      }
+    }finally{
+      clearTimeout(deadline)
+      if(generation===pollGeneration){pollPending=false;pollAbort=null}
     }
   }
 
-  async function pollUntilReady(): Promise<void> {
-    for (let i = 0; i < 30; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 2000))
+  async function pollUntilReady(signal: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + 60000
+    while (!signal.aborted && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      const remaining = deadline - Date.now()
+      if (signal.aborted || remaining <= 0) break
       try {
-        const status = await getSystemStatus()
+        const status = await getSystemStatus(AbortSignal.any([signal, AbortSignal.timeout(Math.min(3500, remaining))]))
+        if (signal.aborted) return false
         systemStatus.value = status
-        if (status.ready) return
+        if (status.ready) return true
       } catch {
         /* server is restarting */
       }
     }
+    return false
   }
 
-  onUnmounted(stopPolling)
+  onUnmounted(() => {
+    stopPolling()
+    finishAbort?.abort()
+  })
 
   return {
     // State
@@ -400,6 +477,8 @@ export function useSetupWizard() {
     systemStatus,
     tgStatus,
     transientError,
+    qrError,
+    editApiCredentials,
     currentAuthState,
     isAuthorized,
     systemReady,
@@ -441,6 +520,7 @@ export function useSetupWizard() {
     cancelAuth,
     // System
     fetchSystemStatus,
-    finishSetup,
+    retryFinishSetup,
+    finishFailure,
   }
 }

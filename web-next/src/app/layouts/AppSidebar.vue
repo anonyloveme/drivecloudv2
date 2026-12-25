@@ -6,9 +6,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Wrench,
   FolderOpen,
   Globe2,
   HardDrive,
+  History,
+  House,
   Play,
   Settings,
   Share2,
@@ -17,12 +20,13 @@ import {
   X,
   type LucideIcon,
 } from '@lucide/vue'
-import { useFilesQuery } from '@/features/files/composables/useFilesQuery'
+import { useHomeQuery } from '@/features/home/composables/useHomeQuery'
+import { formatHomeBytes } from '@/features/home/utils/homeFormat'
 import { useAdmin } from '@/features/settings/composables/useSettings'
-import { STORAGE_TOTAL_BYTES } from '@/shared/config'
 
-defineProps<{
+const props = defineProps<{
   collapsed: boolean
+  mobile: boolean
   mobileOpen: boolean
   wsConnected: boolean
 }>()
@@ -34,7 +38,23 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const drawerRoot = ref<HTMLElement | null>(null)
+
+function handleDrawerKey(event: KeyboardEvent) {
+  if (!props.mobileOpen) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('close')
+    return
+  }
+  if (event.key !== 'Tab' || !drawerRoot.value) return
+  const focusable = Array.from(drawerRoot.value.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])')).filter((item) => item.getClientRects().length > 0)
+  if (!focusable.length) return
+  const first = focusable[0], last = focusable[focusable.length - 1]
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+}
 
 interface NavItem {
   key: string
@@ -49,11 +69,14 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
+  { key: 'home', label: 'smart.home.nav', icon: House, to: '/home', section: 'main' },
   { key: 'files', label: 'nav.my_files', icon: FolderOpen, to: '/', section: 'main' },
+  { key: 'activity', label: 'smart.activity.title', icon: History, to: '/activity', section: 'main' },
   { key: 'shared', label: 'nav.shared_files', icon: Share2, to: '/shared', section: 'main' },
   { key: 'trash', label: 'nav.trash', icon: Trash2, to: '/trash', section: 'main' },
   { key: 'media', label: 'nav.media_player', icon: Play, to: '/media', section: 'tools' },
   { key: 'remote', label: 'nav.remote_upload', icon: Globe2, to: '/remote', section: 'tools' },
+  { key: 'tools-hub', label: 'tools_hub.title', icon: Wrench, to: '/tools', section: 'tools' },
   { key: 'users', label: 'nav.users', icon: Users, to: '/users', section: 'admin' },
   { key: 'settings', label: 'nav.settings', icon: Settings, to: '/settings', section: 'admin', allowChild: true },
 ]
@@ -96,27 +119,21 @@ function go(item: NavItem) {
 }
 
 // ── Storage widget ─────────────────────────────────
-const rootPath = ref('/')
-const { storageUsed } = useFilesQuery(rootPath)
-
-const usedBytes = computed(() => storageUsed.value ?? 0)
-const storagePercent = computed(() => {
-  if (!STORAGE_TOTAL_BYTES) return null
-  return Math.min(100, Math.round((usedBytes.value / STORAGE_TOTAL_BYTES) * 100))
-})
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return '0 B'
-  const k = 1024
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${units[i]}`
-}
+const home = useHomeQuery(true)
+const usedBytes = computed(() => home.data.value?.storage.active_bytes)
 </script>
 
 <template>
   <aside
-    class="fixed inset-y-0 left-0 z-50 flex h-full w-[268px] shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-slate-50/60 text-slate-700 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300 transition-[transform,width] duration-300 lg:static lg:z-auto lg:translate-x-0"
+    id="drive-sidebar"
+    ref="drawerRoot"
+    :inert="mobile && !mobileOpen"
+    :aria-hidden="mobile && !mobileOpen ? true : undefined"
+    :role="mobileOpen ? 'dialog' : undefined"
+    :aria-modal="mobileOpen ? true : undefined"
+    :aria-label="t('workspace_ui.navigation')"
+    @keydown="handleDrawerKey"
+    class="fixed inset-y-0 left-0 z-[80] flex h-full w-[268px] max-w-[calc(100vw_-_2rem)] shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-slate-50 lg:bg-slate-50/60 text-slate-700 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300 transition-[transform,width] duration-300 lg:static lg:z-auto lg:translate-x-0"
     :class="[
       mobileOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
       collapsed ? 'lg:w-[86px]' : 'lg:w-[268px]',
@@ -148,7 +165,8 @@ function formatBytes(bytes: number): string {
       <button
         v-if="!collapsed"
         class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-white/10"
-        aria-label="Close navigation"
+        id="mobile-navigation-close"
+        :aria-label="t('workspace_ui.close_navigation')"
         @click="emit('close')"
       >
         <X :size="18" />
@@ -176,6 +194,8 @@ function formatBytes(bytes: number): string {
               : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10'
           "
           :title="collapsed ? t(item.label) : undefined"
+          :aria-label="t(item.label)"
+          :aria-current="isActive(item) ? 'page' : undefined"
           @click="go(item)"
         >
           <component
@@ -203,22 +223,13 @@ function formatBytes(bytes: number): string {
         <div class="mb-2 flex items-center gap-2">
           <HardDrive :size="14" class="text-primary-600 dark:text-primary-300" />
           <span class="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-300">
-            {{ t('storage.title') }}
+            {{ t('smart.storage.sidebar') }}
           </span>
         </div>
-        <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
-          <div
-            class="h-full rounded-full bg-primary-600 transition-all duration-500"
-            :style="{ width: `${storagePercent ?? (usedBytes ? 100 : 0)}%`, opacity: storagePercent === null ? 0.6 : 1 }"
-          />
-        </div>
-        <p class="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-          {{ formatBytes(usedBytes) }}
-          <span v-if="STORAGE_TOTAL_BYTES" class="text-slate-400">/ {{ formatBytes(STORAGE_TOTAL_BYTES) }}</span>
-          <span v-else>{{ t('storage.used') }}</span>
+        <p class="mt-2 break-words text-sm font-semibold text-slate-800 dark:text-slate-200" role="status">
+          {{ usedBytes != null ? formatHomeBytes(usedBytes, locale) : (home.isPending.value ? t('loading') : t('smart.storage.sidebar_unavailable')) }}
         </p>
       </div>
-
       <!-- Status -->
       <div
         class="flex items-center gap-2 px-1 text-[11px] font-medium"
@@ -242,7 +253,7 @@ function formatBytes(bytes: number): string {
       <!-- Collapse toggle (desktop) -->
       <button
         class="hidden w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 lg:flex dark:border-white/10 dark:text-slate-400 dark:hover:bg-white/10"
-        :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        :aria-label="t(collapsed ? 'workspace_ui.expand_navigation' : 'workspace_ui.collapse_navigation')"
         @click="emit('toggle')"
       >
         <component :is="collapsed ? ChevronRight : ChevronLeft" :size="15" />

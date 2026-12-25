@@ -70,11 +70,12 @@ func (h *Handler) checkShareAuth(c *gin.Context, item database.File) bool {
 }
 
 func (h *Handler) handleVerifySharePassword(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	password := c.PostForm("password")
 
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder=true OR COALESCE(message_id,0)>0)", token); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
@@ -176,10 +177,17 @@ func (h *Handler) handleGetSharedFile(c *gin.Context) {
 	})
 }
 
+var sharedFolderLikeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func sharedFolderDescendants(prefix string) string {
+	return sharedFolderLikeEscaper.Replace(prefix) + "/%"
+}
+
 func (h *Handler) handleGetSharedFolderFiles(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT filename, path, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT filename, path, owner, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Folder not found"})
 		return
 	}
@@ -192,40 +200,30 @@ func (h *Handler) handleGetSharedFolderFiles(c *gin.Context) {
 		return
 	}
 
-	reqPath := c.Query("path")
-	if reqPath == "" {
-		reqPath = "/"
-	}
-
-	basePrefix := item.Path + "/" + item.Filename
-	if item.Path == "/" {
-		basePrefix = "/" + item.Filename
-	}
-
-	targetPath := basePrefix
-	if reqPath != "/" {
-		if !strings.HasPrefix(reqPath, "/") {
-			reqPath = "/" + reqPath
-		}
-		targetPath = basePrefix + reqPath
-	}
-
-	var files []database.File
-	err := database.RODB.Select(&files, "SELECT id, filename, path, size, created_at, is_folder, mime_type, thumb_path FROM files WHERE path = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL) ORDER BY is_folder DESC, id DESC", targetPath)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	targetPath, ok := sharedFolderPath(item, c.Query("path"))
+	if !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": "path outside share scope"})
 		return
 	}
 
-	var totalSize int64
-	database.RODB.Get(&totalSize, "SELECT COALESCE(SUM(size), 0) FROM files WHERE (path = ? OR path LIKE ?) AND is_folder = 0 AND message_id IS NOT NULL AND deleted_at IS NULL", targetPath, targetPath+"/%")
-
-	for i := range files {
-		if files[i].ThumbPath != nil {
-			if _, err := os.Stat(*files[i].ThumbPath); err == nil {
-				files[i].HasThumb = true
-			}
+	var rows []publicSharedFileRow
+	err := database.RODB.Select(&rows, "SELECT id, filename, COALESCE(size,0) AS size, created_at, is_folder, mime_type, thumb_path FROM files WHERE owner = ? AND path = ? AND deleted_at IS NULL AND (is_folder = ? OR COALESCE(message_id,0)>0) ORDER BY is_folder DESC, id DESC", item.Owner, targetPath, true)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "shared_folder_list_failed"})
+		return
+	}
+	_, totalSize, err := sharedFolderStats(item.Owner, targetPath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "shared_folder_size_failed"})
+		return
+	}
+	files := make([]publicSharedFile, 0, len(rows))
+	for _, row := range rows {
+		if validateEntryName(row.Filename) != "" {
+			continue
 		}
+		_, hasThumb := h.publicShareThumb(row.ThumbPath)
+		files = append(files, publicSharedFile{ID: row.ID, Filename: row.Filename, Size: row.Size, CreatedAt: row.CreatedAt.UTC(), IsFolder: row.IsFolder, MimeType: row.MimeType, HasThumb: !row.IsFolder && hasThumb})
 	}
 	c.JSON(http.StatusOK, gin.H{"name": item.Filename, "is_folder": true, "files": files, "total_size": totalSize})
 }
@@ -233,9 +231,10 @@ func (h *Handler) handleGetSharedFolderFiles(c *gin.Context) {
 // handleGetSharedFileMeta returns JSON metadata for a public share link so the
 // SPA can tell a single-file share from a folder share without downloading it.
 func (h *Handler) handleGetSharedFileMeta(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT filename, size, mime_type, is_folder, thumb_path, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT filename, size, mime_type, is_folder, thumb_path, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL AND (is_folder = true OR COALESCE(message_id,0)>0)", token); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
@@ -248,26 +247,21 @@ func (h *Handler) handleGetSharedFileMeta(c *gin.Context) {
 		return
 	}
 
-	hasThumb := false
-	if item.ThumbPath != nil {
-		if _, err := os.Stat(*item.ThumbPath); err == nil {
-			hasThumb = true
-		}
-	}
-
+	_, hasThumb := h.publicShareThumb(item.ThumbPath)
 	c.JSON(http.StatusOK, gin.H{
 		"filename":  item.Filename,
 		"size":      item.Size,
 		"mime_type": item.MimeType,
 		"is_folder": item.IsFolder,
-		"has_thumb": hasThumb,
+		"has_thumb": !item.IsFolder && hasThumb,
 	})
 }
 
 func (h *Handler) handleDownloadSharedFolderZip(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT id, filename, path, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT id, filename, path, owner, is_folder, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !item.IsFolder {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Folder not found"})
 		return
 	}
@@ -280,80 +274,47 @@ func (h *Handler) handleDownloadSharedFolderZip(c *gin.Context) {
 		return
 	}
 
-	basePrefix := item.Path + "/" + item.Filename
-	if item.Path == "/" {
-		basePrefix = "/" + item.Filename
+	selectedPrefix, ok := sharedFolderPath(item, c.Query("path"))
+	if !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": "path outside share scope"})
+		return
 	}
+	zipRootName := path.Base(selectedPrefix)
+	descendants := sharedFolderDescendants(selectedPrefix)
 
-	reqPath := c.Query("path")
-	selectedPrefix := basePrefix
-	zipRootName := item.Filename
-
-	if reqPath != "" && reqPath != "/" {
-		if !strings.HasPrefix(reqPath, "/") {
-			reqPath = "/" + reqPath
-		}
-		candidate := path.Clean(basePrefix + reqPath)
-		if candidate != basePrefix && !strings.HasPrefix(candidate, basePrefix+"/") {
-			c.JSON(http.StatusForbidden, gin.H{"error": "path outside share scope"})
-			return
-		}
-		selectedPrefix = candidate
-		parts := strings.Split(strings.Trim(reqPath, "/"), "/")
-		zipRootName = parts[len(parts)-1]
-	}
-
-	var fileCount int
-	if err := database.RODB.Get(&fileCount,
-		"SELECT COUNT(*) FROM files WHERE (path = ? OR path LIKE ?) AND is_folder = 0 AND message_id IS NOT NULL AND deleted_at IS NULL",
-		selectedPrefix, selectedPrefix+"/%"); err != nil {
+	fileCount, _, statsErr := sharedFolderStats(item.Owner, selectedPrefix)
+	if statsErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "count query failed"})
 		return
 	}
 	if fileCount > 10000 {
-		log.Printf("[ShareZip] rejected: %d files exceeds 10000 limit (token=%s path=%s)", fileCount, token, reqPath)
+		log.Printf("[ShareZip] rejected: %d files exceeds 10000 limit", fileCount)
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("folder contains %d files (max 10000)", fileCount)})
 		return
 	}
 
 	var allItems []database.File
 	if err := database.RODB.Select(&allItems,
-		"SELECT id, filename, path, size, created_at, is_folder, mime_type, message_id FROM files WHERE (path = ? OR path LIKE ?) AND deleted_at IS NULL AND (is_folder = 1 OR message_id IS NOT NULL)",
-		selectedPrefix, selectedPrefix+"/%"); err != nil {
+		"SELECT id, filename, path, size, created_at, is_folder, mime_type, message_id FROM files WHERE owner = ? AND (path = ? OR path LIKE ? ESCAPE '!') AND deleted_at IS NULL AND (is_folder = ? OR COALESCE(message_id,0)>0)",
+		item.Owner, selectedPrefix, descendants, true); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "query failed"})
 		return
 	}
 
 	zipName := zipRootName + ".zip"
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
+	c.Header("Content-Disposition", publicShareAttachment(zipName))
 	c.Header("Content-Type", "application/zip")
 	c.Header("X-Accel-Buffering", "no")
 	c.SetCookie("dl_started", "1", 15, "/", "", false, false)
 
-	parentPath := selectedPrefix
-	idx := strings.LastIndex(selectedPrefix, "/")
-	if idx > 0 {
-		parentPath = selectedPrefix[:idx]
-	} else {
-		parentPath = ""
-	}
-
 	zw := zip.NewWriter(c.Writer)
 	defer zw.Close()
 
-	getZipPath := func(f database.File) string {
-		fullPath := f.Path + "/" + f.Filename
-		if f.Path == "/" {
-			fullPath = "/" + f.Filename
-		}
-		if parentPath == "" {
-			return strings.TrimPrefix(fullPath, "/")
-		}
-		return strings.TrimPrefix(strings.TrimPrefix(fullPath, parentPath), "/")
-	}
-
 	for _, f := range allItems {
-		zipPath := getZipPath(f)
+		zipPath, ok := sharedFolderZipPath(selectedPrefix, f)
+		if !ok {
+			continue
+		}
 		if f.IsFolder {
 			if !strings.HasSuffix(zipPath, "/") {
 				zipPath += "/"
@@ -373,7 +334,7 @@ func (h *Handler) handleDownloadSharedFolderZip(c *gin.Context) {
 
 			reader, err := tgclient.GetTelegramFileReader(c.Request.Context(), f, h.cfg)
 			if err != nil {
-				log.Printf("[ShareZip] skip file %d %s: %v", f.ID, f.Filename, err)
+				log.Print("[ShareZip] skipped a file: storage read failed")
 				continue
 			}
 
@@ -390,9 +351,10 @@ func (h *Handler) handleDownloadSharedFolderZip(c *gin.Context) {
 }
 
 func (h *Handler) handleStreamSharedFile(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || item.IsFolder {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !sharedCommittedFile(item) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -406,24 +368,16 @@ func (h *Handler) handleStreamSharedFile(c *gin.Context) {
 		return
 	}
 
-	if item.MimeType != nil {
-		mime := *item.MimeType
-		if strings.HasSuffix(strings.ToLower(item.Filename), ".mkv") {
-			mime = "video/webm"
-		}
-		c.Header("Content-Type", mime)
-	}
-
-	if err := tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg); err != nil {
-		fmt.Printf("[SharedStream] Error serving file %s: %v\n", token, err)
-	}
+	publicShareStreamSecurity(c, item)
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 
 }
 
 func (h *Handler) handleDownloadSharedFile(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !sharedCommittedFile(item) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -443,19 +397,20 @@ func (h *Handler) handleDownloadSharedFile(c *gin.Context) {
 		database.DB.Exec("UPDATE files SET share_downloads = share_downloads + 1 WHERE id = ?", item.ID)
 	}
 
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, item.Filename))
+	c.Header("Content-Disposition", publicShareAttachment(item.Filename))
 	if item.MimeType != nil {
 		c.Header("Content-Type", *item.MimeType)
 	}
 	c.SetCookie("dl_started", "1", 15, "/", "", false, false)
 
-	tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg)
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleGetSharedThumb(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT thumb_path, share_password, share_expires_at FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || item.ThumbPath == nil {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", token); err != nil || !sharedCommittedFile(item) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -467,7 +422,13 @@ func (h *Handler) handleGetSharedThumb(c *gin.Context) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
-	c.File(*item.ThumbPath)
+	target, ok := h.publicShareThumb(item.ThumbPath)
+	if !ok {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	c.Header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+	c.File(target)
 }
 
 // resolveSharedFileInFolder resolves a file by ID under a shared token.
@@ -486,6 +447,9 @@ func (h *Handler) resolveSharedFileInFolder(c *gin.Context, token string, id int
 		if id != shareItem.ID {
 			return shareItem, fmt.Errorf("forbidden")
 		}
+		if !sharedCommittedFile(shareItem) {
+			return shareItem, fmt.Errorf("not_found")
+		}
 		if !h.checkShareAuth(c, shareItem) {
 			return shareItem, fmt.Errorf("unauthorized")
 		}
@@ -497,24 +461,27 @@ func (h *Handler) resolveSharedFileInFolder(c *gin.Context, token string, id int
 		return shareItem, fmt.Errorf("unauthorized")
 	}
 
-	basePrefix := shareItem.Path + "/" + shareItem.Filename
-	if shareItem.Path == "/" {
-		basePrefix = "/" + shareItem.Filename
+	basePrefix, ok := sharedFolderPath(shareItem, "")
+	if !ok {
+		return shareItem, fmt.Errorf("not_found")
 	}
 
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE id = ? AND deleted_at IS NULL", id); err != nil {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE id = ? AND owner = ? AND deleted_at IS NULL", id, shareItem.Owner); err != nil {
 		return item, fmt.Errorf("not_found")
 	}
 
-	if item.Path != basePrefix && !strings.HasPrefix(item.Path, basePrefix+"/") {
+	if !sharedFolderContains(basePrefix, item.Path) {
 		return item, fmt.Errorf("forbidden")
 	}
-
+	if !sharedCommittedFile(item) {
+		return item, fmt.Errorf("not_found")
+	}
 	return item, nil
 }
 
 func (h *Handler) handleStreamSharedFileInFolder(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	id, _ := strconv.Atoi(c.Param("id"))
 
@@ -523,24 +490,20 @@ func (h *Handler) handleStreamSharedFileInFolder(c *gin.Context) {
 		switch err.Error() {
 		case "unauthorized", "forbidden":
 			c.AbortWithStatus(http.StatusForbidden)
+		case "expired":
+			c.AbortWithStatus(http.StatusGone)
 		default:
 			c.AbortWithStatus(http.StatusNotFound)
 		}
 		return
 	}
 
-	if item.MimeType != nil {
-		mime := *item.MimeType
-		if strings.HasSuffix(strings.ToLower(item.Filename), ".mkv") {
-			mime = "video/webm"
-		}
-		c.Header("Content-Type", mime)
-	}
-
-	tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg)
+	publicShareStreamSecurity(c, item)
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleDownloadSharedFileInFolder(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	id, _ := strconv.Atoi(c.Param("id"))
 
@@ -549,6 +512,8 @@ func (h *Handler) handleDownloadSharedFileInFolder(c *gin.Context) {
 		switch err.Error() {
 		case "unauthorized", "forbidden":
 			c.AbortWithStatus(http.StatusForbidden)
+		case "expired":
+			c.AbortWithStatus(http.StatusGone)
 		default:
 			c.AbortWithStatus(http.StatusNotFound)
 		}
@@ -561,16 +526,17 @@ func (h *Handler) handleDownloadSharedFileInFolder(c *gin.Context) {
 		database.DB.Exec("UPDATE files SET share_downloads = share_downloads + 1 WHERE share_token = ? AND deleted_at IS NULL", token)
 	}
 
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, item.Filename))
+	c.Header("Content-Disposition", publicShareAttachment(item.Filename))
 	if item.MimeType != nil {
 		c.Header("Content-Type", *item.MimeType)
 	}
 	c.SetCookie("dl_started", "1", 15, "/", "", false, false)
 
-	tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg)
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleGetSharedFileThumbInFolder(c *gin.Context) {
+	publicShareHeaders(c)
 	token := c.Param("token")
 	id, _ := strconv.Atoi(c.Param("id"))
 
@@ -578,16 +544,25 @@ func (h *Handler) handleGetSharedFileThumbInFolder(c *gin.Context) {
 	if err != nil || item.ThumbPath == nil {
 		if err != nil && (err.Error() == "unauthorized" || err.Error() == "forbidden") {
 			c.AbortWithStatus(http.StatusForbidden)
+		} else if err != nil && err.Error() == "expired" {
+			c.AbortWithStatus(http.StatusGone)
 		} else {
 			c.AbortWithStatus(http.StatusNotFound)
 		}
 		return
 	}
 
-	c.File(*item.ThumbPath)
+	target, ok := h.publicShareThumb(item.ThumbPath)
+	if !ok {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	c.Header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+	c.File(target)
 }
 
 func (h *Handler) handleGetDirectDownload(c *gin.Context) {
+	publicShareHeaders(c)
 	directToken := c.Param("token")
 	shareToken := utils.VerifyDirectToken(directToken)
 	if shareToken == nil {
@@ -596,7 +571,7 @@ func (h *Handler) handleGetDirectDownload(c *gin.Context) {
 	}
 
 	var item database.File
-	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", *shareToken); err != nil {
+	if err := database.RODB.Get(&item, "SELECT * FROM files WHERE share_token = ? AND deleted_at IS NULL", *shareToken); err != nil || !sharedCommittedFile(item) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
 		return
 	}
@@ -618,12 +593,12 @@ func (h *Handler) handleGetDirectDownload(c *gin.Context) {
 		database.DB.Exec("UPDATE files SET share_downloads = share_downloads + 1 WHERE id = ?", item.ID)
 	}
 
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, item.Filename))
+	c.Header("Content-Disposition", publicShareAttachment(item.Filename))
 	if item.MimeType != nil {
 		c.Header("Content-Type", *item.MimeType)
 	}
 
-	tgclient.ServeTelegramFile(c.Request, c.Writer, item, h.cfg)
+	serveMediaResponse(c, item, h.cfg, tgclient.ServeTelegramFile)
 }
 
 func (h *Handler) handleShareFile(c *gin.Context) {
@@ -635,18 +610,24 @@ func (h *Handler) handleShareFile(c *gin.Context) {
 	password := c.PostForm("password")
 	var item database.File
 	username := c.GetString("username")
-	if err := database.RODB.Get(&item, "SELECT path, is_folder FROM files WHERE id = ? AND owner = ?", id, username); err != nil {
+	if err := database.RODB.Get(&item, "SELECT path, is_folder FROM files WHERE id = ? AND owner = ? AND deleted_at IS NULL", id, username); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
 
 	var hashedPass *string
 	if password != "" {
-		h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		if err == nil {
-			s := string(h)
-			hashedPass = &s
+		if len(password) > 72 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "password_too_long"})
+			return
 		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "password_hash_failed"})
+			return
+		}
+		s := string(hash)
+		hashedPass = &s
 	}
 
 	// Hạn dùng: nhận `expires_in` (số GIỜ, dễ dùng từ UI) hoặc `expires_at` (RFC3339).
@@ -679,7 +660,16 @@ func (h *Handler) handleShareFile(c *gin.Context) {
 	}
 
 	token := uuid.New().String()
-	database.DB.Exec("UPDATE files SET share_token = ?, share_password = ?, share_views = 0, share_downloads = 0, share_expires_at = ? WHERE id = ?", token, hashedPass, expiresAt, id)
+	result, err := database.DB.Exec("UPDATE files SET share_token = ?, share_password = ?, share_views = 0, share_downloads = 0, share_expires_at = ? WHERE id = ? AND owner = ? AND deleted_at IS NULL", token, hashedPass, expiresAt, id, username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "share_create_failed"})
+		return
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected != 1 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "share_create_failed"})
+		return
+	}
 
 	resp := gin.H{"share_token": token}
 	if expiresAt != nil {
@@ -741,5 +731,3 @@ func (h *Handler) handleGetShares(c *gin.Context) {
 		"files": files,
 	})
 }
-
-

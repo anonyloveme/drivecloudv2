@@ -257,3 +257,60 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
+
+/* Authenticated workspace layout: cards expand with the actual main column.
+   Keep narrow auth forms, dialogs and public links outside these classes. */
+.workspace-fluid { width: 100%; min-width: 0; max-width: none; margin-inline: 0; }
+.workspace-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: .75rem;
+}
+.workspace-storage-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.25rem;
+  align-items: start;
+}
+.workspace-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: .5rem;
+}
+.workspace-content-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.workspace-history-pair, .workspace-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 29rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.workspace-file-grid, .workspace-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(8.75rem, 14vw, 13rem)), 1fr));
+  gap: .75rem;
+}
+.workspace-media-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(8.25rem, 14vw, 13rem)), 1fr));
+}
+.workspace-remote-grid, .workspace-settings-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.workspace-account-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (min-width: 1280px) {
+  .workspace-remote-grid { grid-template-columns: minmax(16rem, .7fr) minmax(0, 1.3fr); }
+  .workspace-settings-grid { grid-template-columns: 230px minmax(0, 1fr); }
+}
+
+.workspace-trash-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+@media (min-width: 1280px) {
+  .workspace-trash-row, .workspace-trash-row-title { grid-template-columns: 44px minmax(0, 1fr) minmax(80px, 110px) minmax(80px, 160px) minmax(90px, 160px) 100px; }
+}
+

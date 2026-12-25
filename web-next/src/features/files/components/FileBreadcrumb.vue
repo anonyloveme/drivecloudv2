@@ -29,9 +29,10 @@ const atRoot = computed(() => props.currentPath === '/' || props.currentPath ===
 </script>
 
 <template>
-  <nav class="flex min-w-0 items-center gap-0.5 text-sm" aria-label="Breadcrumb">
+  <nav class="flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto overscroll-x-contain text-sm" :aria-label="t('files.my_files')">
     <button
-      class="flex items-center gap-1.5 rounded-lg px-2 py-1.5 font-bold transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+      class="flex shrink-0 max-sm:min-h-11 max-sm:min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-bold transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+      :aria-label="t('files.my_files')" :aria-current="atRoot ? 'page' : undefined"
       :class="atRoot ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'"
       @click="emit('navigate', '/')"
     >
@@ -42,7 +43,8 @@ const atRoot = computed(() => props.currentPath === '/' || props.currentPath ===
     <template v-for="seg in segments" :key="seg.path">
       <ChevronRight :size="14" class="shrink-0 text-slate-300 dark:text-slate-600" />
       <button
-        class="max-w-[160px] truncate rounded-lg px-2 py-1.5 font-bold transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+        class="shrink-0 max-sm:min-h-11 max-w-[160px] truncate rounded-lg px-2 py-1.5 font-bold transition-colors hover:bg-slate-100 dark:hover:bg-white/10"
+        :aria-current="seg.isLast ? 'page' : undefined"
         :class="seg.isLast ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'"
         @click="emit('navigate', seg.path)"
       >

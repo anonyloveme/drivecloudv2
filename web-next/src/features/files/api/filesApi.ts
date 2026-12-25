@@ -56,20 +56,22 @@ export function thumbUrl(id: number): string {
 
 /** URL cho download */
 export function downloadUrl(id: number): string {
-  return `/download/${id}`
+  // Versioned authenticated bytes avoid reusing a response from the previous cache policy.
+  return `/download/${id}?media-policy=2`
 }
 
 /** URL cho media stream (video/audio, hỗ trợ range requests) */
 export function streamUrl(id: number): string {
-  return `/api/files/${id}/stream`
+  // The URL version also bypasses an old private max-age cache in this browser.
+  return `/api/files/${id}/stream?media-policy=2`
 }
 
 /** URL cho CBZ page */
 export function cbzPageUrl(id: number, pagePath: string): string {
-  return `/api/files/${id}/cbz/page?path=${encodeURIComponent(pagePath)}`
+  return `/api/files/${id}/cbz/page?path=${encodeURIComponent(pagePath)}&media-policy=2`
 }
 
 /** URL cho EPUB resource */
 export function epubResourceUrl(id: number, resourcePath: string): string {
-  return `/api/files/${id}/epub/resource/${resourcePath}`
+  return `/api/files/${id}/epub/resource-v2/${resourcePath}`
 }

@@ -27,6 +27,7 @@ import (
 	"telecloud/api"
 	"telecloud/config"
 	"telecloud/database"
+	"telecloud/migration"
 	"telecloud/tgclient"
 	"telecloud/utils"
 	"telecloud/ws"
@@ -50,7 +51,8 @@ func restartApp() {
 	}
 }
 
-func executeRestart() {	log.Println("Restarting Drive...")
+func executeRestart() {
+	log.Println("Restarting Drive...")
 	executable, err := os.Executable()
 	if err != nil {
 		log.Printf("Error getting executable path: %v. Exiting instead.", err)
@@ -104,6 +106,7 @@ func main() {
 	authFlag := flag.Bool("auth", false, "Run the terminal authentication flow for a Userbot session")
 	versionFlag := flag.Bool("version", false, "Show version information")
 	resetPassFlag := flag.Bool("resetpass", false, "Reset admin username and password")
+	preserveMigrationCleanup := flag.Bool("preserve-migration-cleanup", false, "Hold automatic cleanup and backup during migration acceptance")
 	flag.Parse()
 
 	if *versionFlag {
@@ -125,6 +128,15 @@ func main() {
 	}
 	cfg.Version = version
 
+	// Before creating key/DB directories or invoking any schema writes, authenticate
+	// the existing key and encrypted SQLite records.
+	keyCtx, keyCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err = migration.PrepareStartupEncryption(keyCtx, cfg.DatabaseDriver, cfg.DatabasePath)
+	keyCancel()
+	if err != nil {
+		fatalf("Startup encryption safety check failed: %v", err)
+	}
+
 	if cfg.DatabaseDriver == "sqlite" || cfg.DatabaseDriver == "" {
 		// Ensure the directory for the SQLite database exists.
 		dbDir := filepath.Dir(cfg.DatabasePath)
@@ -142,6 +154,13 @@ func main() {
 	}
 
 	cfg.LoadFromDB(database.GetSetting)
+	holdMigrationCleanup := *preserveMigrationCleanup
+	if review, e := database.MigrationReviewStatus(); e != nil || review.Files > 0 || review.UploadTasks > 0 || review.Receipts > 0 {
+		holdMigrationCleanup = true
+	}
+	if holdMigrationCleanup {
+		log.Println("Automatic cleanup is held for migration review.")
+	}
 
 	if *resetPassFlag {
 		token := uuid.New().String()
@@ -166,7 +185,7 @@ func main() {
 
 	if err := os.MkdirAll(cfg.TempDir, 0755); err != nil {
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("Warning: Could not create TempDir: %v", err))
-	} else {
+	} else if !holdMigrationCleanup {
 		// Startup cleanup: remove only old files in temp dir from previous sessions
 		// to allow resumable uploads after server restart.
 		now := time.Now()
@@ -188,14 +207,18 @@ func main() {
 	// Initialize WebAuthn (logic moved to api.InitWebAuthn for consistency)
 	api.InitWebAuthn("", nil)
 
-	startCleanupTask(cfg)
-	startTrashCleanupTask(cfg)
-	startSessionCleanupTask()
+	if !holdMigrationCleanup {
+		startCleanupTask(cfg)
+		startTrashCleanupTask(cfg)
+		startSessionCleanupTask()
+	}
 	// cancelCtx is used to signal the Telegram client to stop
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	defer cancelApp()
 
-	tgclient.StartBackupTask(appCtx, cfg)
+	if !holdMigrationCleanup {
+		tgclient.StartBackupTask(appCtx, cfg)
+	}
 
 	// Catch OS signals for graceful shutdown
 	sigCh := make(chan os.Signal, 1)
@@ -458,6 +481,9 @@ func startSessionCleanupTask() {
 			if a := database.CleanupExpiredAudit(); a > 0 {
 				log.Printf("[Audit] purged %d audit row(s) older than retention horizon", a)
 			}
+			if err := database.CaptureDriveStorage(time.Now()); err != nil {
+				log.Print("[Home] storage history capture failed; will retry at next scheduled capture")
+			}
 		}
 		runOnce()
 		for range ticker.C {
@@ -480,7 +506,15 @@ func startCleanupTask(cfg *config.Config) {
 					return nil
 				}
 				if now.Sub(info.ModTime()) > 24*time.Hour {
-					os.Remove(path)
+					if idx := strings.Index(filepath.Base(path), "_"); idx != -1 {
+						held, e := database.MigrationUploadProtected(filepath.Base(path)[:idx])
+						if e != nil || held {
+							return nil
+						}
+					}
+					if err := os.Remove(path); err != nil {
+						return nil
+					}
 					// Extract taskId from filename (taskId_filename)
 					filename := filepath.Base(path)
 					if idx := strings.Index(filename, "_"); idx != -1 {
@@ -497,53 +531,37 @@ func startCleanupTask(cfg *config.Config) {
 
 func startTrashCleanupTask(cfg *config.Config) {
 	go func() {
-		// Run every 24 hours
 		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
 		for range ticker.C {
-			log.Println("[Trash] Checking for expired files (older than 30 days)...")
-			threshold := time.Now().AddDate(0, 0, -30)
-
 			var files []database.File
-			err := database.RODB.Select(&files, "SELECT * FROM files WHERE deleted_at IS NOT NULL AND deleted_at < ?", threshold)
-			if err != nil {
-				log.Printf("[Trash] Error querying expired files: %v\n", err)
+			if err := database.RODB.Select(&files, "SELECT * FROM files WHERE deleted_at IS NOT NULL AND deleted_at < ?", time.Now().AddDate(0, 0, -30)); err != nil {
+				log.Print("[Trash] lookup failed")
 				continue
 			}
-
 			for _, item := range files {
-				// Re-check if item still exists
-				var exists int
-				database.RODB.Get(&exists, "SELECT COUNT(*) FROM files WHERE id = ?", item.ID)
-				if exists == 0 {
+				ids := []int{item.ID}
+				if item.IsFolder {
+					children, e := database.FolderDescendantIDs(item.Owner, database.JoinPath(item.Path, item.Filename))
+					if e != nil {
+						continue
+					}
+					ids = append(ids, children...)
+				}
+				result, e := database.DeleteOwnedFileIDs(ids, item.Owner, true)
+				if e != nil {
+					log.Print("[Trash] retained items pending review or failed transaction")
 					continue
 				}
-
-				var fileIDs []int
-				if item.IsFolder {
-					oldPrefix := item.Path + "/" + item.Filename
-					if item.Path == "/" {
-						oldPrefix = "/" + item.Filename
+				for _, p := range result.Thumbnails {
+					if database.ThumbnailStillUnreferenced(p) {
+						_ = os.Remove(p)
 					}
-					database.RODB.Select(&fileIDs, "SELECT id FROM files WHERE (path = ? OR path LIKE ?) AND owner = ?", oldPrefix, oldPrefix+"/%", item.Owner)
 				}
-				fileIDs = append(fileIDs, item.ID)
-
-				msgIDsToDelete, _ := database.GetOrphanedMessages(fileIDs)
-
-				// Delete from DB
-				if item.IsFolder {
-					oldPrefix := item.Path + "/" + item.Filename
-					if item.Path == "/" {
-						oldPrefix = "/" + item.Filename
-					}
-					database.DB.Exec("DELETE FROM files WHERE (path = ? OR path LIKE ?) AND owner = ?", oldPrefix, oldPrefix+"/%", item.Owner)
+				if ids := database.FilterCommittedMessages(result.Messages); len(ids) > 0 {
+					_ = tgclient.DeleteMessages(context.Background(), cfg, ids)
 				}
-				database.DB.Exec("DELETE FROM files WHERE id = ?", item.ID)
-
-				if len(msgIDsToDelete) > 0 {
-					tgclient.DeleteMessages(context.Background(), cfg, msgIDsToDelete)
-				}
-				log.Printf("[Trash] Permanently deleted %s (owner: %s)\n", item.Filename, item.Owner)
+				log.Print("[Trash] committed permanent deletion")
 			}
 		}
 	}()

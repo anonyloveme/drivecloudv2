@@ -35,8 +35,8 @@ export interface BotVerifyResult {
 
 // ── API calls ──
 
-export function getSystemStatus(): Promise<SystemStatus> {
-  return api.get<SystemStatus>('/api/system/status')
+export function getSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {
+  return api.get<SystemStatus>('/api/system/status', undefined, { signal, cache: 'no-store' })
 }
 
 export function setupConfig(params: {
@@ -60,8 +60,8 @@ export function setupTGPhone(phone: string): Promise<{ status: string }> {
   return api.postForm('/api/setup/tg/phone', { phone })
 }
 
-export function setupTGQR(): Promise<{ status: string }> {
-  return api.post('/api/setup/tg/qr')
+export function setupTGQR(signal?: AbortSignal): Promise<{ status: string }> {
+  return api.post('/api/setup/tg/qr', undefined, { signal })
 }
 
 export function setupTGCode(code: string): Promise<{ status: string }> {
@@ -73,11 +73,11 @@ export function setupTGPassword(password: string): Promise<{ status: string }> {
 }
 
 export function setupTGCancel(): Promise<{ status: string }> {
-  return api.post('/api/setup/tg/cancel')
+  return api.post('/api/setup/tg/cancel', undefined, {signal:AbortSignal.timeout(5000)})
 }
 
-export function setupTGStatus(): Promise<TGStatus> {
-  return api.get<TGStatus>('/api/setup/tg/status')
+export function setupTGStatus(signal?: AbortSignal): Promise<TGStatus> {
+  return api.get<TGStatus>('/api/setup/tg/status', undefined, {signal,cache:'no-store'})
 }
 
 export function setupVerifyBots(tokens: string[]): Promise<{ results: BotVerifyResult[] }> {
@@ -96,8 +96,8 @@ export function setupCreateAdmin(
   return api.postForm('/setup', { username, password })
 }
 
-export function setupRestart(): Promise<{ status: string }> {
-  return api.post('/api/setup/restart')
+export function setupRestart(signal?: AbortSignal): Promise<{ status: string }> {
+  return api.post('/api/setup/restart', undefined, { signal })
 }
 
 /** URL for QR code image */

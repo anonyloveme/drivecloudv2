@@ -49,7 +49,7 @@ function formatBytes(bytes: number): string {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div class="flex h-full min-w-0 w-full flex-col overflow-hidden">
     <!-- Header -->
     <div class="shrink-0 px-4 pt-4 md:px-6 md:pt-6">
       <PageHero
@@ -66,7 +66,7 @@ function formatBytes(bytes: number): string {
           </span>
         </template>
         <template #actions>
-          <button class="btn-glass !py-2" @click="refetch()">
+          <button class="btn-glass !py-2 max-sm:min-h-11 max-sm:min-w-11" :aria-label="t('refresh')" :title="t('refresh')" @click="refetch()">
             <RefreshCw :size="16" :class="isLoading ? 'animate-spin' : ''" />
             <span class="hidden sm:inline">{{ t('refresh') }}</span>
           </button>
@@ -88,7 +88,7 @@ function formatBytes(bytes: number): string {
 
     <!-- Loading -->
     <div v-else-if="isLoading" class="flex-1 p-6">
-      <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      <div class="workspace-media-grid min-w-0">
         <div
           v-for="n in 8"
           :key="n"
@@ -108,7 +108,7 @@ function formatBytes(bytes: number): string {
 
     <!-- Media grid -->
     <div class="no-scrollbar m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4">
-      <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      <div class="workspace-media-grid min-w-0">
         <div
           v-for="file in mediaFiles"
           :key="file.id"

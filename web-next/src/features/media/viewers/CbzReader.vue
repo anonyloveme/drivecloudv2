@@ -18,7 +18,7 @@ async function loadCbz() {
   loading.value = true
   error.value = false
   try {
-    const resp = await fetch(`/api/files/${props.file.id}/cbz/list`, { credentials: 'same-origin' })
+    const resp = await fetch(`/api/files/${props.file.id}/cbz/list`, { credentials: 'same-origin', cache: 'no-store' })
     if (!resp.ok) throw new Error('Failed to load CBZ')
     const data = await resp.json()
     pages.value = data.pages ?? []

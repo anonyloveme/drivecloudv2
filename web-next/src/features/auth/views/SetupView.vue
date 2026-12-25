@@ -23,8 +23,8 @@ const checking = ref(true)
 const steps = computed(() => [
   { icon: KeyRound, title: t('setup.api_config_title'), desc: t('setup.api_config_desc') },
   { icon: MessageCircle, title: t('setup.wizard_title'), desc: t('setup.login_method_desc') },
-  { icon: Bot, title: t('setup.bot_title'), desc: t('setup.bot_desc') },
   { icon: Hash, title: t('setup.log_title'), desc: t('setup.log_desc') },
+  { icon: Bot, title: t('setup.bot_title'), desc: t('setup.bot_desc') },
   { icon: UserPlus, title: t('setup.account_title'), desc: t('setup.account_desc') },
 ])
 

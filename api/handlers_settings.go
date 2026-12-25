@@ -606,6 +606,10 @@ func (h *Handler) handleDeleteUser(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
+	if err := vaultChildDeletionGuard(c.Request.Context(), tx, username); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "vault_assets_must_be_resolved"})
+		return
+	}
 	timestamp := time.Now().Format("20060102_150405")
 	newFolderName := fmt.Sprintf("deleted_%s_%s", username, timestamp)
 	adminUsername := c.GetString("username")

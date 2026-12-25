@@ -3,23 +3,29 @@
  * RemoteView — trang Remote / Import.
  * Compose 4 tab components + shared dest-path + task result + cancel.
  */
-import { ref, inject, type Ref } from 'vue'
+import { ref, inject, computed, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { Link, Film, Magnet, Cloud, Globe2, Loader2, CheckCircle2, AlertCircle, X } from '@lucide/vue'
 import PageHero from '@/shared/components/PageHero.vue'
 import type { TaskUpdate } from '@/shared/types'
 import { cancelUpload } from '@/features/upload/api/uploadApi'
+import { useUploadQueue } from '@/features/upload/composables/useUploadQueue'
+import { googleImportPercent } from '../utils/googleImportProgress'
+import GoogleImportTaskDetails from '../components/GoogleImportTaskDetails.vue'
 import UrlUploadTab from '../components/UrlUploadTab.vue'
 import YtdlpTab from '../components/YtdlpTab.vue'
 import TorrentTab from '../components/TorrentTab.vue'
 import GdriveTab from '../components/GdriveTab.vue'
 
 const { t } = useI18n()
+const route = useRoute()
+const queue = useUploadQueue()
 const taskUpdates = inject<Ref<Map<string, TaskUpdate>>>('taskUpdates')!
 
 // ── Tab state ──
 type TabKey = 'url' | 'ytdlp' | 'torrent' | 'gdrive'
-const activeTab = ref<TabKey>('url')
+const activeTab = ref<TabKey>(route.query.tab === 'gdrive' ? 'gdrive' : 'url')
 
 const tabs: Array<{ key: TabKey; label: string; icon: typeof Link }> = [
   { key: 'url', label: 'remote.url_upload', icon: Link },
@@ -29,16 +35,23 @@ const tabs: Array<{ key: TabKey; label: string; icon: typeof Link }> = [
 ]
 
 // ── Shared state ──
-const destPath = ref('/')
+const destPath = ref(typeof route.query.path === 'string' && route.query.path.startsWith('/') ? route.query.path : '/')
 const taskResult = ref<{ taskId: string; status: string } | null>(null)
 const cancelling = ref(false)
 
 function getTaskProgress(taskId: string): TaskUpdate | undefined {
+  const task = queue.taskList.value.find(item => item.taskId === taskId && item.googleImport)
+  if (task?.googleImport) {
+    const percent = googleImportPercent(task.googleImport)
+    return { task_id: taskId, status: task.phase, progress: percent, percent, filename: task.filename, message: task.errorMessage, google_import: task.googleImport }
+  }
   return taskUpdates.value.get(taskId)
 }
+const googleDetail = computed(() => taskResult.value ? getTaskProgress(taskResult.value.taskId)?.google_import : undefined)
 
 function onTaskStarted(taskId: string) {
   taskResult.value = { taskId, status: 'started' }
+  if (activeTab.value === 'gdrive') void queue.rehydrate()
 }
 
 /** Nhãn trạng thái hiển thị theo tiến trình thật của task. */
@@ -47,13 +60,14 @@ function statusLabel(taskId: string): string {
   if (s === 'done') return t('remote.task_done')
   if (s === 'error') return t('remote.task_error')
   if (s === 'cancelled') return t('remote.task_cancelled')
+  if (s === 'unknown') return t('upload.phase_unknown')
   return t('remote.task_started')
 }
 
 /** True khi task đã kết thúc (thành công / lỗi / huỷ). */
 function isFinished(taskId: string): boolean {
   const s = getTaskProgress(taskId)?.status
-  return s === 'done' || s === 'error' || s === 'cancelled'
+  return s === 'done' || s === 'error' || s === 'cancelled' || s === 'unknown'
 }
 
 async function handleCancelTask() {
@@ -61,7 +75,7 @@ async function handleCancelTask() {
   cancelling.value = true
   try {
     await cancelUpload(taskResult.value.taskId)
-    taskResult.value = null
+    // Keep the task visible until cancellation is confirmed by the server.
   } catch {
     /* ignore */
   } finally {
@@ -71,7 +85,7 @@ async function handleCancelTask() {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div class="flex h-full min-w-0 w-full flex-col overflow-hidden">
     <!-- Header -->
     <div class="shrink-0 px-4 pt-4 md:px-6 md:pt-6">
       <PageHero
@@ -107,14 +121,17 @@ async function handleCancelTask() {
 
     <!-- Content -->
     <div
-      class="no-scrollbar m-4 min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-5 dark:border-white/10 dark:bg-slate-900/60 md:m-6 md:mt-4"
+      class="no-scrollbar mx-4 mt-4 mb-4 min-h-0 min-w-0 flex-1 overflow-auto md:mx-6 md:mb-6"
     >
+      <div class="workspace-remote-grid min-w-0">
+      <aside class="app-card min-w-0 space-y-4 p-4 sm:p-5">
       <!-- Destination path -->
-      <div class="mb-6 max-w-xl">
+      <div class="min-w-0">
         <label class="mb-1 block text-sm font-medium">{{ t('remote.dest_path') }}</label>
         <input
           v-model="destPath"
-          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-700"
+          :readonly="activeTab === 'gdrive'"
+          class="min-h-11 min-w-0 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-700"
           placeholder="/"
         />
       </div>
@@ -122,10 +139,10 @@ async function handleCancelTask() {
       <!-- Task result + cancel -->
       <div
         v-if="taskResult"
-        class="mb-6 max-w-xl rounded-lg border border-primary-200 bg-primary-50 p-4 dark:border-primary-800 dark:bg-primary-900/20"
+        class="min-w-0 rounded-xl border border-primary-200 bg-primary-50 p-3 dark:border-primary-800 dark:bg-primary-900/20"
       >
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2">
             <Loader2
               v-if="
                 !getTaskProgress(taskResult.taskId)?.status ||
@@ -153,7 +170,7 @@ async function handleCancelTask() {
           </div>
           <button
             v-if="!isFinished(taskResult.taskId)"
-            class="rounded-md px-2 py-1 text-xs font-medium text-red-500 hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-900/20"
+            class="min-h-11 rounded-md px-2 py-1 text-xs font-medium text-red-500 hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-900/20"
             :disabled="cancelling"
             @click="handleCancelTask"
           >
@@ -162,7 +179,8 @@ async function handleCancelTask() {
         </div>
         <div v-if="getTaskProgress(taskResult.taskId)" class="mt-2">
           <div class="mb-1 flex justify-between gap-3 text-xs text-slate-500">
-            <span class="truncate">{{ getTaskProgress(taskResult.taskId)?.message ?? '' }}</span>
+            <span v-if="!googleDetail" class="truncate">{{ getTaskProgress(taskResult.taskId)?.message ?? '' }}</span>
+            <span v-else>Google Drive</span>
             <span class="shrink-0">{{ getTaskProgress(taskResult.taskId)?.percent ?? 0 }}%</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
@@ -180,6 +198,7 @@ async function handleCancelTask() {
           </div>
         </div>
         <!-- Kết quả cuối -->
+        <GoogleImportTaskDetails v-if="googleDetail" :task-id="taskResult.taskId" :progress="googleDetail" :status="getTaskProgress(taskResult.taskId)?.status ?? 'processing'" />
         <p
           v-if="getTaskProgress(taskResult.taskId)?.status === 'done'"
           class="mt-2 flex items-center gap-1.5 text-xs text-green-600"
@@ -195,11 +214,13 @@ async function handleCancelTask() {
           <AlertCircle :size="13" class="mt-0.5 shrink-0" />
           <span>{{ getTaskProgress(taskResult.taskId)?.message || t('remote.task_error') }}</span>
         </p>
-        <button class="mt-2 text-xs text-slate-400 hover:text-slate-600" @click="taskResult = null">
+        <button class="mt-2 min-h-11 rounded-md px-2 text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-300" @click="taskResult = null">
           <X :size="12" class="mr-1 inline" />{{ t('clear') }}
         </button>
       </div>
 
+      </aside>
+      <section class="app-card min-w-0 p-4 sm:p-5">
       <!-- Tab content -->
       <UrlUploadTab
         v-if="activeTab === 'url'"
@@ -221,6 +242,8 @@ async function handleCancelTask() {
         v-model:dest-path="destPath"
         @task-started="onTaskStarted"
       />
+      </section>
+      </div>
     </div>
   </div>
 </template>

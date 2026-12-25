@@ -29,11 +29,8 @@ onMounted(w.fetchSystemStatus)
 const labels = computed(() => [
   t('setup.step_api'),
   t('setup.step_telegram'),
-  // Bots are verified before the log group in the actual wizard flow, so the
-  // rail must show BOTS before LOG or the highlighted step contradicts what
-  // the user is doing.
-  t('setup.step_bots'),
   t('setup.step_log'),
+  t('setup.step_bots'),
   t('setup.step_account'),
   t('setup.step_finish'),
 ])
@@ -42,8 +39,8 @@ const stepIndex = computed(() => {
   const step = w.step.value
   if (step === 'api-config') return 0
   if (['login-method', 'phone-input', 'qr-scan', 'otp-code', 'two-factor'].includes(step)) return 1
-  if (step === 'bot-tokens') return 2
-  if (step === 'log-group') return 3
+  if (step === 'log-group') return 2
+  if (step === 'bot-tokens') return 3
   if (step === 'admin-account') return 4
   return 5
 })
@@ -61,7 +58,7 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
     <div class="mb-5">
       <div class="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
         <template v-for="(label, index) in labels" :key="label">
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex shrink-0 items-center gap-1.5" :aria-current="index === stepIndex ? 'step' : undefined">
             <span
               class="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-extrabold transition-colors"
               :class="
@@ -89,7 +86,8 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
           />
         </template>
       </div>
-      <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+      <p class="mt-2 text-sm font-semibold text-primary-700 sm:hidden dark:text-primary-300">{{ labels[stepIndex] }}</p>
+      <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10" aria-hidden="true">
         <div
           class="h-full rounded-full bg-linear-to-r from-primary-500 to-primary-500 transition-all duration-500"
           :style="{ width: `${progress}%` }"
@@ -148,6 +146,10 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
       v-if="w.step.value === 'qr-scan'"
       :auth-state="w.currentAuthState.value"
       :qr-url="w.tgStatus.value?.qr_url ?? ''"
+      :error-code="w.qrError.value"
+      :loading="w.loading.value"
+      @retry="w.selectQRLogin"
+      @edit-api="w.editApiCredentials"
       @cancel="w.cancelAuth"
     />
 
@@ -203,7 +205,12 @@ const progress = computed(() => (stepIndex.value / (labels.value.length - 1)) * 
       @submit="w.createAdmin"
     />
 
-    <StepFinishing v-if="w.step.value === 'finishing' || w.step.value === 'done'" :done="w.step.value === 'done'" />
+    <StepFinishing
+      v-if="w.step.value === 'finishing' || w.step.value === 'done'"
+      :done="w.step.value === 'done'"
+      :failure="w.finishFailure.value"
+      @retry="w.retryFinishSetup"
+    />
 
     <!-- Loading indicator -->
     <div
