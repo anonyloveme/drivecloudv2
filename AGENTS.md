@@ -1,132 +1,40 @@
-# Drive v2 — Hướng dẫn cho AI
+# DriveCloud V2 — quy tắc làm việc cho agent
 
-> **ĐỌC FILE NÀY TRƯỚC KHI LÀM BẤT CỨ ĐIỀU GÌ.**
-> Đây là điểm neo cố định để phiên làm việc mới hiểu ngay đang ở đâu.
-> Trạng thái chi tiết: **[docs/HANDOFF.md](docs/HANDOFF.md)** — đọc tiếp file đó.
+**Đọc file này trước khi sửa mã nguồn.** Đọc tiếp [docs/HANDOFF.md](docs/HANDOFF.md) để nắm trạng thái nguồn và [docs/RELEASING.md](docs/RELEASING.md) để build, kiểm thử và phát hành. Các tài liệu triển khai cũ chỉ để tham khảo; quy trình an toàn hiện tại trong hai file này được ưu tiên. Không suy ra hệ thống production đang dùng bản nào chỉ từ tài liệu hoặc branch.
 
----
+## 1. Phạm vi dự án
 
-## Dự án là gì
+DriveCloud V2 là kho tệp Telegram với Go backend và Vue 3/TypeScript/Vite SPA. Repo phân phối nguồn chính thức: `anonyloveme/drivecloudv2`, nhánh `master`.
 
-"Drive" — Telegram Cloud Storage. Go backend + Vue 3 SPA.
+- `web-next/`: SPA chính; hỗ trợ tiếng Việt mặc định và tiếng Anh, desktop/mobile, dark/light.
+- `web/`: tài nguyên/template legacy vẫn được nhúng; chỉ sửa khi cần tương thích hoặc vá lỗi thật, không xây lại giao diện V1.
+- `api/`, `database/`, `migration/`, `tgclient/`, `vault/`, `webdav/`, `s3/`, `ws/`: backend, phân quyền, lưu trữ và luồng dữ liệu.
+- `cmd/`: các CLI. CLI migration hiện tại chỉ kiểm tra/bản sao offline; không phải lệnh tự động thay production.
+- `docs/`: tài liệu công khai, không phải nơi lưu cấu hình/vận hành riêng tư.
 
-| Thư mục | Vai trò |
-|---|---|
-| `web-next/` | **Frontend v2 (Vue 3 + Vite + TS) — nơi làm việc chính** |
-| `web/` | Frontend v1 (Vue 2 nhúng) — chỉ để tham chiếu, đừng sửa |
-| `api/` | HTTP handlers, router |
-| `tgclient/` | Upload/Telegram, backup |
-| `database/` | SQLite + settings |
-| `ws/` | WebSocket hub |
-| `docs/HANDOFF.md` | **Trạng thái công việc chi tiết + việc đang làm dở** |
-| `scripts/` | Script nâng cấp/rollback |
+## 2. Quy trình bắt buộc: sửa → kiểm thử → review → commit
 
-## Quy tắc bất di bất dịch
+1. Xác định yêu cầu, repo, branch, commit hiện tại và working tree. Dùng `git status --short`, `git rev-parse HEAD`, `git diff`. Không ghi đè thay đổi đang làm của người khác. Nếu đồng bộ từ GitHub, chỉ dùng origin đã xác minh và quyền được cấp; không force-push, không rewrite lịch sử chung.
+2. Agent có thể chia luồng độc lập cho thiết kế, code, kiểm thử, bảo mật; dùng workspace/bản sao riêng, khai báo phạm vi file. Một người điều phối tích hợp lần cuối bằng patch và hash chính xác; không để nhiều luồng sửa cùng file/runtime.
+3. Tái hiện lỗi với dữ liệu giả lập trước khi sửa; thêm regression test cho nguyên nhân gốc. Giữ thay đổi nhỏ, tương thích hành vi, không refactor ngoài phạm vi. Kiểm tra kết quả thật, không coi model mạnh hoặc build thành công là bằng chứng tính năng hoạt động.
+4. Dùng công cụ và dependency đã pin. Trên máy làm việc cá nhân, lưu cache, tệp tạm, artifact và workspace ở ổ/thư mục được chủ máy chỉ định. Không tự cài phần mềm, đổi cấu hình hệ thống hoặc gửi mã/dữ liệu sang dịch vụ ngoài. Tránh build nặng đồng thời với tác vụ dữ liệu thật.
+5. **Build frontend trước mọi lần build Go có nhúng SPA:** `cd web-next && npm ci && npm run typecheck && npm run build`, rồi từ repo root chạy `go test -mod=readonly ./...`, `go vet -mod=readonly ./...`, `go build` theo nền tảng. `main.go` nhúng `web-next/dist` và tài nguyên legacy qua `go:embed`; binary phải được build từ đúng output frontend vừa kiểm.
+6. Kiểm thử phần thay đổi và regression tổng thể. Với UI, kiểm thực tế trạng thái rỗng, loading/lỗi, thao tác chính, bàn phím, màn hình rộng/hẹp, VI/EN, dark/light. Với API, phải có ca thành công, sai quyền/đăng nhập, input hỏng, giới hạn tài nguyên và ranh giới sở hữu. Upload/download/chia sẻ/migration dùng tệp/DB giả lập; đụng Telegram thật chỉ khi có phạm vi riêng được phê duyệt.
+7. Review `git diff --check`, source diff và dependency/lockfile, kiểm tra bí mật trên cả staged diff và danh sách file. Chỉ stage file dự kiến bằng đường dẫn cụ thể; không `git add -A` một cách mù quáng. Commit mô tả rõ `fix(scope): ...`, `feat(scope): ...`, `test: ...`, `docs: ...`; không ghi dữ liệu riêng tư vào message. Kiểm thử thất bại thì sửa và chạy lại, không bỏ qua gate. Chỉ commit/push trong phạm vi đã được chủ repo hoặc người điều phối cho phép; sau push đọc lại commit/branch trên đúng origin.
+8. Cập nhật handoff công khai bằng kết quả không nhạy cảm: commit, file/phạm vi, lệnh và test đã chạy (pass/fail/skipped), hash artifact nếu có, giới hạn và bước còn thiếu. Không ghi mật khẩu test, đường dẫn máy thật, IP/domain riêng hoặc nhật ký chứa thông tin người dùng.
 
-1. **Trả lời bằng tiếng Việt.**
-2. **Không đổi thuật toán v1** trừ khi có bug thật và được user duyệt.
-3. **Luôn `go build` sau `npm run build`** — `main.go` nhúng `web-next/dist` bằng `go:embed`. Quên bước này là giao diện không đổi.
-4. **Server đích chỉ có 4 vCPU / 24 GB** — không thêm gì tốn CPU/RAM phía server. Render nên làm ở client.
-5. **Không dùng SSH tới server production** cho tới khi user yêu cầu rõ ràng.
-6. **Cập nhật `docs/HANDOFF.md` sau mỗi bước hoàn thành** — để kiến thức không mất khi hết phiên.
-   Không chờ user nhắc. Ghi kèm: lệnh đã chạy, kết quả test (pass/total), bug đã sửa +
-   nguyên nhân gốc, và bẫy mới gặp. Đặt mục mới theo thứ tự `5h`, `5i`, `5j`…
+## 3. Bảo mật và dữ liệu
 
-## Server production (đã đo thật, xem HANDOFF §5t)
+- Không commit/publish `.env`, master key, DB/SQLite sidecar, session/cookie, bot token, API/OAuth secret, file riêng của người dùng, bản sao lưu, log, ảnh chụp có thông tin nhạy cảm, `node_modules`, binary hoặc generated dist. Lockfile và fixture hoàn toàn giả lập được phép. Kiểm tra cả artifact/release notes, không chỉ source.
+- Phân tách admin, child account, khách, link chia sẻ, link chỉ nhận tệp và Vault; quyền luôn kiểm ở backend. Không lộ ID nhóm lưu trữ, host metrics hoặc cấu hình nhạy cảm qua public API/log. Không mở SSRF, truy cập file ngoài phạm vi, thực thi script từ request, hoặc tin dữ liệu bên thứ ba chưa xác minh.
+- Migration phải có version/checksum ledger và giao dịch không phá hủy. Ưu tiên thêm schema, không tự xóa bản ghi trùng/thiếu tham chiếu, không đổi owner/ID Telegram, không reset mật khẩu/key hoặc tự tạo key thay cho key hỏng của DB hiện có. Bất thường cũ cần cách ly/review; giữ nguyên dữ liệu và khóa gốc.
+- Không sử dụng DB thật để test. Không chạy hai service với cùng phiên Telegram. Không xóa/di chuyển/ghi đè thư mục thật hoặc dừng process không xác định. Mọi backup, restart, SSH, deploy và cutover phải có phạm vi được cấp riêng, inventory và đường quay lại đã xác minh.
 
-```
-Ubuntu 24.04.4 LTS, aarch64, 4 vCPU / 23 GB RAM
-~/drive-new  — Docker compose, image drive:v6, container "drive"
-              mount ./data:/app/data, port 127.0.0.1:8091
-DỮ LIỆU: 58,934 file, 14 child, 21 tg_sessions, database.db 22 MB, master.key CÓ
-Git: branch drive-rebuild, origin = github.com/anonyloveme/drivecloud1
-```
+## 4. Source commit ≠ release ≠ deploy
 
-- **Chạy Docker, KHÔNG phải systemd** → `scripts/upgrade-v1-to-v2.sh` không áp dụng được.
-  Nâng cấp = `docker build -t drive:v8 .` rồi đổi `image:` rồi `docker compose up -d`.
-- **Không bao giờ bỏ mount `./data`** và **luôn giữ `master.key`** (xem mục dưới).
-- Đừng đụng container `telecloud-tunnel` / `desktop-nginx-1`.
-- Docker build trên server phải là ARM64 (`docker build` mặc định đã đúng vì là native).
+- Push lên `master` chỉ công bố mã nguồn đã review/kiểm thử. Nó **không** tự động trở thành bản cập nhật được tin cậy trên website hoặc quyền thay production.
+- Release V2 chỉ theo [docs/RELEASING.md](docs/RELEASING.md): version và sequence tăng, commit bất biến, artifact Linux phù hợp, SHA-256, manifest Ed25519, tag đúng release ID, feed stable được phê duyệt. Quy trình release cũ chưa phù hợp với giao thức này; không dùng `v*` tag hoặc chạy workflow release cũ để lách gate.
+- Bản checker/updater đã được thử nghiệm cô lập chưa đồng nghĩa đã tích hợp/cài đặt; khi chưa có policy, nguồn ký và adapter production đã duyệt, việc apply phải tiếp tục bị khóa. Không bật deploy theo branch push.
+- V1 → V2 là migration riêng, với backup/key đầy đủ, thử trên bản sao và xác minh trước/sau; không phải bản auto-update V2.
 
-## Nâng cấp v1 → v2 (giữ nguyên dữ liệu)
-
-Repo có sẵn `scripts/upgrade-v1-to-v2.sh` (có sao lưu) và `scripts/upgrade-inplace.sh`.
-Chi tiết: `docs/check-and-deploy-arm64.md` §17, §20; đã kiểm chứng — `docs/HANDOFF.md` §5s.
-
-- **BẮT BUỘC giữ `master.key`** cạnh database. Thiếu nó → app tự tạo key mới, không
-  giải mã được `enc:v1:...`, rơi vào Setup Mode và mất toàn bộ cấu hình Telegram
-  dù file còn nguyên. Đã tái hiện lỗi này bằng test.
-- Schema v2 nâng cấp tại chỗ: `migrateSQLite()` chạy `ALTER TABLE ... ADD COLUMN`
-  trong `DB.Exec` **không kiểm lỗi**, nên DB v1 dùng được trực tiếp, không cần
-  chuyển đổi. Đã test: 155 file / 2 child / 21 settings giữ nguyên.
-- Nếu server chạy **Docker**: không cần script, chỉ đổi `image:` rồi
-  `docker compose up -d`. Nhưng **không được bỏ mount `./data`**.
-
-## Chạy dev
-
-```bash
-cd web-next && npx vue-tsc --noEmit && npm run build && cd ..
-go build -o telecloud-fresh.exe .
-for pid in $(tasklist 2>/dev/null | grep -i telecloud | awk '{print $2}'); do taskkill //F //PID $pid; done
-# 3 biến dưới đây mặc định là "disabled" — thiếu là YouTube/torrent tắt (503)
-DATABASE_PATH=".run/data/database.db" THUMBS_DIR=".run/data/thumbs" TEMP_DIR=".run/data/temp" \
-  YTDLP_PATH="$(pwd)/.run/bin/yt-dlp.exe" FFMPEG_PATH="$(which ffmpeg)" \
-  TORRENT_PATH="$(pwd)/.run/bin/aria2c.exe" \
-  nohup ./telecloud-fresh.exe > .run/server-2.log 2>&1 &
-sleep 9 && curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8091/
-grep -E "FFmpeg|YouTube-DLP|Torrent" .run/server-2.log   # phải thấy 3 dòng Enabled
-```
-
-- Port **8091**. Login: `admin` / `audit-temp-2026`. Log: `.run/server-2.log`.
-- Binary phụ: `.run/bin/yt-dlp.exe`, `.run/bin/aria2c.exe`; `ffmpeg` từ PATH.
-- Test tràn ngang toàn thiết bị: `node .run/ui/sweep.mjs` (105 kiểm tra)
-- Test remote/torrent/yt-dlp: `node .run/ui/flow10.mjs` (34 kiểm tra)
-- Môi trường: Windows + git bash. Shell dùng cú pháp POSIX.
-
-## Trạng thái hiện tại
-
-Đã hoàn thành:
-- **13 luồng test: 221 kiểm tra, 0 fail** (thêm 22 kiểm tra chọn file PC/mobile) + responsive **105 kiểm tra, 0 lỗi**.
-- **10 file test Go** (`go vet` + `go test` sạch), gồm SSRF, torrent input, GDrive folder ID, share middleware.
-- Office/PDF viewer (8 định dạng), Media player + phụ đề, ảnh.
-- UI: thanh tiêu đề có màu theo mục, khung ngoài (sidebar + topbar) có bản sắc.
-- **Tải YouTube thật** (yt-dlp + ffmpeg) và **torrent thật** (aria2c) — đã kiểm chứng end-to-end.
-- **14 bug thật đã sửa**:
-  1. PDF không render (race `nextTick` với DOM trong `v-else`).
-  2. `OfficeViewer` thiếu CSS vue-office (bảng mất viền).
-  3. yt-dlp tắt vẫn nhận task rồi chết ngầm → nay trả 503.
-  4. `parseGDriveFolderID` nhận chuỗi rác làm ID → nay trả 400.
-  5. `phase`/`GetActiveTasks` giữ task đã xong → spinner quay mãi.
-  6. Mobile bulk buttons 26 px → 44 px, thiếu `aria-label`.
-  7. Actions menu 36 px trên mobile → 44 px.
-  8. `ShareDialog` tự tạo link khi mở dialog → không bao giờ chọn được hạn/mật khẩu.
-  9. Click nhanh vào folder → nhảy thẳng 2 cấp (va chạm toạ độ khi danh sách vừa đổi).
-  6. `handleGetProxyImage` SSRF mở → nay chặn IP nội bộ.
-  7. `IsUnsafeIP` thiếu CGNAT `100.64.0.0/10`.
-  8. Sidebar hiện mục ADMIN cho tài khoản con.
-  9. `remote-upload` vào gốc tài khoản con trả 404.
- 10. yt-dlp thiếu `--ffmpeg-location`.
- 11. Dockerfile build `web/` (v1) thay vì `web-next/`.
- 12. Torrent magnet không validate.
- 13. Đặt tên folder torrent sai.
- 14. `@click.stop` chặn click vào tên file → không chọn được.
- 15. Shift+click chọn theo thứ tự **gốc**, không theo thứ tự **đã sắp xếp**.
- 16. `docker run` tối giản chết ngay: `/app` của root, tiến trình nonroot → không tạo được DB.
- 17. Tải nhiều mục gom cả ZIP vào RAM (`blob()`) → treo tab với file lớn.
- 18. Nút hàng loạt cao 26px trên mobile (chuẩn chạm 44px).
- 19. Nút hàng loạt chỉ có icon trên mobile, thiếu `aria-label`.
-  6. `IsValidTorrentInput` nhận mọi chuỗi `magnet:` → nay đòi info-hash hợp lệ, 400.
-  7. Tên folder torrent lấy theo đường dẫn temp → nay `Big Buck Bunny` đúng.
-  8. **`/api/proxy/image` là SSRF mở** (chỉ dựa vào Content-Type) → nay 403 + `SafeHTTPClient`.
-  9. **Dải CGNAT `100.64.0.0/10` không bị chặn** (Tailscale lọt qua) → nay chặn.
-  10. **Sidebar hiện nhóm ADMIN cho tài khoản con** → nay ẩn, Settings chuyển sang Tools.
-  11. **remote-upload vào root của tài khoản con trả 404** (so sánh nhầm với `/`) → nay 200.
-  12. **yt-dlp thiếu `--ffmpeg-location`** → hỏng trên Docker khi ffmpeg ngoài PATH.
-  13. **Dockerfile build `web/` (v1) trong khi `main.go` embed `web-next/dist`** →
-      `docker build` hỏng / image UI rỗng. Nay 3 stage, build `web-next` bằng Node.
-  14. **`@click.stop` trên tên/icon file chặn luôn click chọn trên PC** → chọn file
-      rất khó. Nay chỉ stop khi là touch; thêm checkbox, "Chọn tất cả",
-      và click lần 2 = mở.
-
-Việc còn lại xem [docs/HANDOFF.md](docs/HANDOFF.md#6-việc-tiếp-theo-ưu-tiên).
-Chưa phủ: GDrive import thật (cần OAuth + folder thật), image Docker Oracle (chưa deploy).
+Báo cáo bằng tiếng Việt, nêu chính xác phần đã làm/đã test và còn chặn. Không tuyên bố “không còn bug”, “đã cài” hoặc “đã deploy” nếu chưa quan sát được kết quả thực tế. Giao bản vá và bằng chứng test cho người điều phối thay vì tự ý phát hành.
