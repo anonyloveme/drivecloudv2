@@ -85,6 +85,12 @@ func writeValue(h hash.Hash, v any, kind string) error {
 	return nil
 }
 func fingerprint(ctx context.Context, q queryer, t string, cols []Column) (tableFingerprint, error) {
+	return fingerprintOriginal(ctx, q, t, cols, false)
+}
+
+// Omit exactly the two explicitly verified new legacy Google binding keys.
+// No generic caller-provided SQL predicate or exclusions are accepted.
+func fingerprintOriginal(ctx context.Context, q queryer, t string, cols []Column, googleAdded bool) (tableFingerprint, error) {
 	res := tableFingerprint{cols: cols}
 	if len(cols) < 1 || len(cols) > maxColumns {
 		return res, errors.New("column_count_limit")
@@ -94,7 +100,16 @@ func fingerprint(ctx context.Context, q queryer, t string, cols []Column) (table
 		n := ident(c.Name)
 		fields = append(fields, "typeof("+n+")", "CASE WHEN typeof("+n+") IN ('text','blob') THEN CAST("+n+" AS BLOB) ELSE "+n+" END")
 	}
-	rows, e := q.QueryContext(ctx, "SELECT "+strings.Join(fields, ",")+" FROM "+ident(t))
+	query := "SELECT " + strings.Join(fields, ",") + " FROM " + ident(t)
+	var args []any
+	if googleAdded {
+		if t != "settings" {
+			return res, errors.New("google_legacy_binding_invalid")
+		}
+		query += " WHERE key IS NULL OR key NOT IN (?,?)"
+		args = []any{legacyGoogleOwnerKey, legacyGoogleGrantKey}
+	}
+	rows, e := q.QueryContext(ctx, query, args...)
 	if e != nil {
 		return res, errors.New("table_read_failed")
 	}
@@ -195,6 +210,15 @@ func Capture(ctx context.Context, q queryer) (snapshot, error) {
 	return s, nil
 }
 func Compare(ctx context.Context, q queryer, before snapshot) (Comparison, error) {
+	return compareWithLegacyGoogle(ctx, q, before, nil)
+}
+
+func compareWithLegacyGoogle(ctx context.Context, q queryer, before snapshot, binding *legacyGooglePlan) (Comparison, error) {
+	if binding != nil {
+		if e := binding.verifyAdded(ctx, q); e != nil {
+			return Comparison{}, e
+		}
+	}
 	r := Comparison{Equal: true, Tables: len(before.tables), Rows: before.total}
 	names, obj, e := captureSchema(ctx, q)
 	if e != nil {
@@ -228,7 +252,7 @@ func Compare(ctx context.Context, q queryer, before snapshot) (Comparison, error
 			r.Changed++
 			continue
 		}
-		now, e := fingerprint(ctx, q, t, old.cols)
+		now, e := fingerprintOriginal(ctx, q, t, old.cols, binding != nil && t == "settings")
 		if e != nil {
 			return r, e
 		}

@@ -327,17 +327,27 @@ func copyExact(src, dst string) error {
 }
 
 type Result struct {
-	Audit         Audit      `json:"audit"`
-	Comparison    Comparison `json:"comparison"`
-	KeyBytesEqual bool       `json:"key_bytes_equal"`
-	Quarantined   int64      `json:"quarantined_objects"`
-	Status        string     `json:"status"`
+	Audit         Audit                   `json:"audit"`
+	GoogleGrant   *LegacyGoogleGrantAudit `json:"google_legacy_grant,omitempty"`
+	Comparison    Comparison              `json:"comparison"`
+	KeyBytesEqual bool                    `json:"key_bytes_equal"`
+	Quarantined   int64                   `json:"quarantined_objects"`
+	Status        string                  `json:"status"`
 }
 
 // Rehearse clones an already consistent OFFLINE backup to a NEW local directory.
 // It won't overwrite input/output; no Docker, OS service, or remote calls.
 // Caller must separately authorize capturing production data. No cutover here.
 func Rehearse(ctx context.Context, source, keyPath, stage string) (Result, error) {
+	return rehearse(ctx, source, keyPath, stage, false)
+}
+
+// Explicit operator proof/approval flag only. No live or startup API calls.
+func RehearseWithVerifiedLegacyGoogleGrant(ctx context.Context, source, keyPath, stage string) (Result, error) {
+	return rehearse(ctx, source, keyPath, stage, true)
+}
+
+func rehearse(ctx context.Context, source, keyPath, stage string, bindGoogle bool) (Result, error) {
 	r := Result{Status: "blocked"}
 	raw, key, e := keyFile(keyPath)
 	if e != nil {
@@ -359,6 +369,14 @@ func Rehearse(ctx context.Context, source, keyPath, stage string) (Result, error
 	r.Audit = Inspect(ctx, src, key)
 	if r.Audit.Status == "blocked" {
 		return r, errors.New("preflight_blocked")
+	}
+	var google legacyGooglePlan
+	if bindGoogle {
+		google, e = inspectLegacyGoogle(ctx, src, key)
+		r.GoogleGrant = &google.audit
+		if e != nil || !google.canProceed() {
+			return r, errors.New("google_legacy_grant_requires_review")
+		}
 	}
 	before, e := Capture(ctx, src)
 	if e != nil {
@@ -393,6 +411,14 @@ func Rehearse(ctx context.Context, source, keyPath, stage string) (Result, error
 		d.Close()
 		return r, e
 	}
+	if bindGoogle {
+		google, e = bindLegacyGoogle(ctx, d, key, before, google)
+		r.GoogleGrant = &google.audit
+		if e != nil {
+			d.Close()
+			return r, e
+		}
+	}
 	if e = d.Close(); e != nil {
 		return r, errors.New("close_stage_failed")
 	}
@@ -401,9 +427,16 @@ func Rehearse(ctx context.Context, source, keyPath, stage string) (Result, error
 		return r, e
 	}
 	defer out.Close()
-	r.Comparison, e = Compare(ctx, out, before)
+	if bindGoogle && google.audit.AddedSettings == 2 {
+		r.Comparison, e = compareWithLegacyGoogle(ctx, out, before, &google)
+	} else {
+		r.Comparison, e = Compare(ctx, out, before)
+	}
 	if e != nil || !r.Comparison.Equal {
 		return r, errors.New("original_rows_changed")
+	}
+	if r.GoogleGrant != nil {
+		r.GoogleGrant.OriginalRowsEqual = true
 	}
 	var integrity string
 	if out.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity) != nil || integrity != "ok" {
