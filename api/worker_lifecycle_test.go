@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"telecloud/remoteworker"
@@ -164,10 +163,7 @@ func TestDeferredWorkerPublishOnlyAfterOneShotActivationAndNormalWrapper(t *test
 }
 
 func TestDeferredWorkerExistingUnresolvedJournalPreserved(t *testing.T) {
-	dir, e := filepath.EvalSymlinks(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
+	dir := privateWorkerJournalFixture(t)
 	j, _, e := remoteworker.OpenJournal(dir)
 	if e != nil {
 		t.Fatal(e)
@@ -196,10 +192,7 @@ func TestDeferredWorkerExistingUnresolvedJournalPreserved(t *testing.T) {
 func TestDeferredWorkerRequiresAuthenticatedCompleteCapabilities(t *testing.T) {
 	for _, mode := range []string{"wrong-peer", "timeout", "protocol", "durable", "media-info", "media-download", "torrent", "artifact", "torrent-upload", "cookies"} {
 		t.Run(mode, func(t *testing.T) {
-			dir, e := filepath.EvalSymlinks(t.TempDir())
-			if e != nil {
-				t.Fatal(e)
-			}
+			dir := privateWorkerJournalFixture(t)
 			journal, _, e := remoteworker.OpenJournal(dir)
 			if e != nil {
 				t.Fatal(e)

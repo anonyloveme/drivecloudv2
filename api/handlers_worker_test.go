@@ -371,12 +371,25 @@ func TestIsolatedWorkerLegacyProxyNeverDials(t *testing.T) {
 	}
 }
 
+func privateWorkerJournalFixture(t *testing.T) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "ledger")
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestIsolatedWorkerLostAdmissionResponseAndRecovery(t *testing.T) {
 	a := workerFixture(t)
-	journalDir, e := filepath.EvalSymlinks(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
+	journalDir := privateWorkerJournalFixture(t)
 	journal, _, e := remoteworker.OpenJournal(journalDir)
 	if e != nil {
 		t.Fatal(e)

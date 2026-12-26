@@ -3,15 +3,29 @@ package remoteworker
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-func TestWorkerJournalRestartPreservesUncertainReceipt(t *testing.T) {
-	dir, e := filepath.EvalSymlinks(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
+func journalFixtureDir(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	dir := filepath.Join(parent, "ledger")
+	if err = os.Mkdir(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestWorkerJournalRestartPreservesUncertainReceipt(t *testing.T) {
+	dir := journalFixtureDir(t, 0700)
 	j, old, e := OpenJournal(dir)
 	if e != nil || len(old) != 0 {
 		t.Fatal(e)
@@ -43,10 +57,7 @@ func TestWorkerJournalRestartPreservesUncertainReceipt(t *testing.T) {
 }
 
 func TestWorkerJournalCapAtAdmission(t *testing.T) {
-	dir, e := filepath.EvalSymlinks(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
+	dir := journalFixtureDir(t, 0700)
 	j, _, e := OpenJournal(dir)
 	if e != nil {
 		t.Fatal(e)
@@ -57,4 +68,26 @@ func TestWorkerJournalCapAtAdmission(t *testing.T) {
 	if e = j.Save(r); e == nil {
 		t.Fatal("journal admission cap bypassed")
 	}
+}
+
+func TestWorkerJournalRejectsNonPrivateDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the production strict Unix permission check is Linux-only")
+	}
+	dir := journalFixtureDir(t, 0755)
+	if j, _, err := OpenJournal(dir); err == nil {
+		j.Close()
+		t.Fatal("non-private ledger directory admitted")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".lock")); !os.IsNotExist(err) {
+		t.Fatal("invalid ledger directory had startup side effects", err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	j, old, err := OpenJournal(dir)
+	if err != nil || len(old) != 0 {
+		t.Fatal("valid explicitly private ledger rejected", err)
+	}
+	j.Close()
 }
