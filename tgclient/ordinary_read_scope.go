@@ -199,7 +199,8 @@ func SetStorageLogGroup(cfg *config.Config, group string) {
 type ordinaryReadScope struct {
 	key     ordinaryScopeKey
 	mainAPI *tg.Client
-	apis    []*tg.Client // immutable snapshot of eligible APIs, never global fallback
+	apis    []*tg.Client        // immutable known API snapshot, never global fallback
+	active  func() []*tg.Client // live pool eligible candidates, intersected with this scope
 }
 
 func (s *ordinaryReadScope) matches(config *ordinaryReadConfig, identity *storageIdentity, ready bool) bool {
@@ -222,12 +223,74 @@ func (s *ordinaryReadScope) contains(api *tg.Client) bool {
 	}
 	return false
 }
-func (s *ordinaryReadScope) nextAPI() *tg.Client {
-	if !s.still() || len(s.apis) == 0 {
+
+// V1 selected a live nondeleted/noncooldown pool each time a resolver was
+// needed. Preserve its ordering and round robin, but never admit a client
+// outside the immutable account/peer generation of this read.
+func (s *ordinaryReadScope) liveCandidates() []*tg.Client {
+	BotPoolMu.RLock()
+	defer BotPoolMu.RUnlock()
+	if !s.still() {
 		return nil
 	}
-	idx := atomic.AddUint32(&botCounter, 1) % uint32(len(s.apis))
-	return s.apis[idx]
+	if s.key.peer.kind == "self" || s.key.peer.kind == "user" {
+		return []*tg.Client{s.mainAPI}
+	}
+	now := time.Now()
+	var eligible []*tg.Client
+	if now.After(UserbotCooldownUntil) {
+		eligible = append(eligible, s.mainAPI)
+	}
+	for _, bot := range BotPool {
+		if bot.Client != nil && !bot.Deleted && now.After(bot.CooldownUntil) {
+			eligible = append(eligible, bot.Client.API())
+		}
+	}
+	return eligible
+}
+func (s *ordinaryReadScope) eligible() []*tg.Client {
+	if !s.still() || s.active == nil || s.mainAPI == nil {
+		return nil
+	}
+	candidates := s.active()
+	if !s.still() {
+		return nil
+	}
+	var eligible []*tg.Client
+	for _, api := range candidates {
+		if s.contains(api) {
+			eligible = append(eligible, api)
+		}
+	}
+	// Same as V1 if all known clients are unavailable/cooled: main is
+	// independently verified against the exact configured storage peer.
+	if len(eligible) == 0 {
+		eligible = append(eligible, s.mainAPI)
+	}
+	return eligible
+}
+func (s *ordinaryReadScope) canResolve(api *tg.Client) bool {
+	if !s.still() || !s.contains(api) || s.active == nil {
+		return false
+	}
+	// A direct fallback to the same main account remains allowed by V1.
+	if api == s.mainAPI {
+		return true
+	}
+	for _, candidate := range s.eligible() {
+		if candidate == api {
+			return true
+		}
+	}
+	return false
+}
+func (s *ordinaryReadScope) nextAPI() *tg.Client {
+	eligible := s.eligible()
+	if len(eligible) == 0 {
+		return nil
+	}
+	idx := atomic.AddUint32(&botCounter, 1) % uint32(len(eligible))
+	return eligible[idx]
 }
 func bindOrdinaryReadScope(cfg *config.Config) (*ordinaryReadScope, error) {
 	tgMu.Lock()
@@ -236,34 +299,34 @@ func bindOrdinaryReadScope(cfg *config.Config) (*ordinaryReadScope, error) {
 	defer BotPoolMu.RUnlock()
 	generation := ordinaryReadConfiguration.Load()
 	identity := mainStorageIdentity.Load()
-	if cfg == nil || AppConfig == nil || generation == nil || identity == nil || identity.client == nil || identity.client != Client || identity.userID <= 0 || !IsAuthorized() || !IsRunning() || !IsSystemReady() {
-		return nil, errOrdinaryScopeChanged
+	if cfg == nil || AppConfig == nil || generation == nil {
+		return nil, ordinaryFailure("scope", "configuration_missing", errOrdinaryScopeChanged)
+	}
+	if identity == nil || identity.client == nil || identity.client != Client || identity.userID <= 0 {
+		return nil, ordinaryFailure("scope", "identity_invalid", errOrdinaryScopeChanged)
+	}
+	if !IsAuthorized() || !IsRunning() || !IsSystemReady() {
+		return nil, ordinaryFailure("scope", "not_ready", errOrdinaryScopeChanged)
 	}
 	peer, ok := parseOrdinaryPeer(generation.group, identity.userID)
 	requested, ok2 := parseOrdinaryPeer(cfg.LogGroupID, identity.userID)
 	active, ok3 := parseOrdinaryPeer(AppConfig.LogGroupID, identity.userID)
 	if !ok || !ok2 || !ok3 || peer != requested || peer != active {
-		return nil, errOrdinaryScopeChanged
+		return nil, ordinaryFailure("scope", "peer_mismatch", errOrdinaryScopeChanged)
 	}
 	main := identity.client.API()
 	scope := &ordinaryReadScope{key: ordinaryScopeKey{generation, identity, peer}, mainAPI: main}
-	now := time.Now()
-	if peer.kind == "self" || peer.kind == "user" {
-		// Private chats belong to the verified main account, not bot sessions.
-		scope.apis = []*tg.Client{main}
-	} else {
-		if now.After(UserbotCooldownUntil) {
-			scope.apis = append(scope.apis, main)
-		}
+	// Capture known clients, even if temporarily cooled. Live eligibility
+	// is evaluated again on every new resolution / cache admission.
+	scope.apis = []*tg.Client{main}
+	if peer.kind != "self" && peer.kind != "user" {
 		for _, bot := range BotPool {
-			if bot.Client != nil && !bot.Deleted && now.After(bot.CooldownUntil) {
+			if bot.Client != nil && !bot.Deleted {
 				scope.apis = append(scope.apis, bot.Client.API())
 			}
 		}
-		if len(scope.apis) == 0 {
-			scope.apis = append(scope.apis, main)
-		}
 	}
+	scope.active = scope.liveCandidates
 	ordinaryLocations.activate(scope.key)
 	return scope, nil
 }
@@ -273,32 +336,59 @@ func bindOrdinaryReadScope(cfg *config.Config) (*ordinaryReadScope, error) {
 // author identity is not assumed here, unlike the dedicated Base64 vault.
 func exactOrdinaryReadMessage(msgs tg.MessageClassArray, expected ordinaryPeer, id int) (*tg.Message, error) {
 	var found *tg.Message
+	var empty *tg.MessageEmpty
 	count := 0
 	for _, entry := range msgs {
 		switch m := entry.(type) {
 		case *tg.Message:
-			if m != nil && m.ID == id {
+			if m == nil {
+				return nil, ordinaryFailure("message", "unexpected_response", nil)
+			}
+			if m.ID == id {
 				count++
 				found = m
 			}
 		case *tg.MessageEmpty:
-			if m != nil && m.ID == id {
+			if m == nil {
+				return nil, ordinaryFailure("message", "unexpected_response", nil)
+			}
+			if m.ID == id {
 				count++
+				empty = m
 			}
 		case *tg.MessageService:
-			if m != nil && m.ID == id {
+			if m == nil {
+				return nil, ordinaryFailure("message", "unexpected_response", nil)
+			}
+			if m.ID == id {
 				count++
 			}
+		default:
+			return nil, ordinaryFailure("message", "unexpected_response", nil)
 		}
 	}
 	if count == 0 {
-		return nil, errors.New("message not found")
+		return nil, ordinaryFailure("message", "absent", errors.New("message not found"))
 	}
-	if count != 1 || found == nil || !expected.matchesMessage(found.PeerID) {
-		return nil, errors.New("message_peer_mismatch")
+	if count != 1 {
+		return nil, ordinaryFailure("message", "ambiguous", errors.New("message_peer_mismatch"))
+	}
+	if empty != nil {
+		// Empty is still denied. Distinguish a missing message from an
+		// explicitly unrelated peer; neither is a usable file reference.
+		if empty.PeerID != nil && !expected.matchesMessage(empty.PeerID) {
+			return nil, ordinaryFailure("message", "peer_mismatch", errors.New("message_peer_mismatch"))
+		}
+		return nil, ordinaryFailure("message", "empty", errors.New("message_peer_mismatch"))
+	}
+	if found == nil {
+		return nil, ordinaryFailure("message", "service", errors.New("message_peer_mismatch"))
+	}
+	if !expected.matchesMessage(found.PeerID) {
+		return nil, ordinaryFailure("message", "peer_mismatch", errors.New("message_peer_mismatch"))
 	}
 	if found.Media == nil {
-		return nil, errors.New("message has no media")
+		return nil, ordinaryFailure("message", "no_media", errors.New("message has no media"))
 	}
 	return found, nil
 }

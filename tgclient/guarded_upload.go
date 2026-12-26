@@ -2,6 +2,7 @@ package tgclient
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"telecloud/database"
@@ -11,6 +12,11 @@ type guardedUploadKey struct{}
 type uploadGuard func(*database.WrappedTx) error
 
 var errUploadAuthorizationChanged = errors.New("upload authorization changed")
+
+// ErrDriveImportNameConflict means a planned exact name was claimed between
+// planning and the transactional reservation. Never overwrite or steal another
+// worker's assigned name.
+var ErrDriveImportNameConflict = errors.New("drive import destination name changed")
 
 // A fresh short-lived transaction is necessary at each outbound boundary.
 // Rollback is deliberate: a guard authorizes, never reserves/commits metadata.
@@ -41,7 +47,7 @@ func checkUploadGuard(ctx context.Context) error {
 	guard, _ := ctx.Value(guardedUploadKey{}).(uploadGuard)
 	return verifyUploadGuard(ctx, guard)
 }
-func reserveGuardedUpload(ctx context.Context, guard uploadGuard, filename, path, mimeType, owner string, size int64) (int64, string, error) {
+func reserveGuardedUpload(ctx context.Context, guard uploadGuard, filename, path, mimeType, owner string, size int64, strictName bool) (int64, string, error) {
 	unlock := database.AcquireFileInsertLock(owner, path)
 	defer unlock()
 	if e := ctx.Err(); e != nil {
@@ -55,7 +61,19 @@ func reserveGuardedUpload(ctx context.Context, guard uploadGuard, filename, path
 	if e = guard(tx); e != nil {
 		return 0, "", errUploadAuthorizationChanged
 	}
-	name := database.GetUniqueFilename(tx, path, filename, false, 0, owner)
+	name := filename
+	if strictName {
+		var id int
+		e := tx.Get(&id, "SELECT id FROM files WHERE path=? AND filename=? AND owner=? AND deleted_at IS NULL LIMIT 1", path, name, owner)
+		if e == nil {
+			return 0, "", ErrDriveImportNameConflict
+		}
+		if e != sql.ErrNoRows {
+			return 0, "", e
+		}
+	} else {
+		name = database.GetUniqueFilename(tx, path, filename, false, 0, owner)
+	}
 	id, e := database.InsertAndGetID(tx, "INSERT INTO files (filename,path,size,mime_type,is_folder,owner) VALUES (?,?,?,?,0,?)", name, path, size, mimeType, owner)
 	if e != nil {
 		return 0, "", e

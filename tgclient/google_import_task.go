@@ -14,7 +14,7 @@ func UpdateGoogleImportTask(taskID, owner, status, msg string, progress ws.Googl
 	}
 	TaskMutex.Lock()
 	existing, ok := UploadTasks[taskID]
-	if ok && (existing.Owner != owner || existing.GoogleImport == nil) {
+	if ok && (existing.Owner != owner || existing.GoogleImport == nil || existing.GoogleImport.AccountScope != progress.AccountScope) {
 		TaskMutex.Unlock()
 		return
 	}

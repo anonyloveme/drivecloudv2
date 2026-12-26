@@ -80,12 +80,12 @@ func TestGoogleLegacyGrantNeedsOwnerReconnect(t *testing.T) {
 	if err := checkDriveClientGrant(database.RODB, client); err == nil {
 		t.Fatal("old operation accepted after reconnection")
 	}
-	if err := createEmptyDriveFile("/", "old.bin", "application/octet-stream", "admin", true, client); err == nil {
+	if _, err := createDriveFolder("/", "old-fixture", "admin", true, client); err == nil {
 		t.Fatal("old grant written after reconnection")
 	}
 }
 
-func TestGoogleFolderAndEmptyFileAreOwnerAtomic(t *testing.T) {
+func TestGoogleFolderOwnerAtomic(t *testing.T) {
 	homeFixture(t)
 	p, err := createDriveFolder("/alice", "Photos", "alice", false, nil)
 	if err != nil || p != "/alice/Photos" {
@@ -98,17 +98,13 @@ func TestGoogleFolderAndEmptyFileAreOwnerAtomic(t *testing.T) {
 	if _, err := createDriveFolder("/alice", "Forbidden", "admin", true, nil); err == nil {
 		t.Fatal("admin import written inside child account")
 	}
-	if err := createEmptyDriveFile(p, "empty.bin", "application/octet-stream", "alice", false, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := createEmptyDriveFile("/alice/missing", "wrong.bin", "application/octet-stream", "alice", false, nil); err == nil {
+	if _, err := createDriveFolder("/alice/missing", "Wrong", "alice", false, nil); err == nil {
 		t.Fatal("deleted or missing destination recreated")
 	}
 	var n int
-	if err := database.RODB.Get(&n, "SELECT COUNT(*) FROM drive_activity WHERE filename IN ('Photos','Photos (1)','empty.bin')"); err != nil || n != 3 {
+	if err := database.RODB.Get(&n, "SELECT COUNT(*) FROM drive_activity WHERE filename IN ('Photos','Photos (1)')"); err != nil || n != 2 {
 		t.Fatalf("activity not recorded atomically; count %d %v", n, err)
 	}
-	if err := database.RODB.Get(&n, "SELECT COUNT(*) FROM files WHERE owner='alice' AND filename='empty.bin' AND path='/alice/Photos' AND size=0"); err != nil || n != 1 {
-		t.Fatalf("zero-byte file not owner-scoped; %d %v", n, err)
-	}
+	// Nonfolder zero-byte handling has an actual import regression test in
+	// gdrive_parallel_test.go; do not create an invisible NULL-message row.
 }

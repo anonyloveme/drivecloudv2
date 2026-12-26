@@ -7,6 +7,7 @@ import (
 	"strings"
 	"telecloud/config"
 	"telecloud/database"
+	"telecloud/tgclient"
 
 	"github.com/gin-gonic/gin"
 )
@@ -47,7 +48,7 @@ func (h *Handler) streamOwnedMedia(c *gin.Context, serve mediaFileServer) {
 func serveMediaResponse(c *gin.Context, item database.File, cfg *config.Config, serve mediaFileServer) {
 	if err := serve(c.Request, c.Writer, item, cfg); err != nil {
 		// Do not echo raw Telegram RPC details, identifiers or private filenames.
-		log.Print("[MediaStream] storage read failed")
+		log.Printf("[MediaStream] storage read failed code=%s", tgclient.MediaReadDiagnostic(err))
 		if !c.Writer.Written() {
 			for _, name := range []string{"Content-Length", "Content-Range", "Content-Disposition", "Content-Type", "Last-Modified", "ETag"} {
 				c.Writer.Header().Del(name)

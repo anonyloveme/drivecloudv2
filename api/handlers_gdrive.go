@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
-	"database/sql"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"telecloud/config"
 	"telecloud/database"
 	"telecloud/tgclient"
 	"telecloud/ws"
@@ -291,6 +294,18 @@ func (h *Handler) handlePostGDriveImport(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "drive_temp_not_configured"})
 		return
 	}
+	// Background jobs must have the exact current browser session, account
+	// incarnation and destination identity, not merely a reusable username.
+	authority, e := captureWorkerOwner(c)
+	if e != nil || authority.username != owner || authority.admin != admin {
+		c.JSON(401, gin.H{"error": "gdrive_session_required"})
+		return
+	}
+	pinnedDest, e := workerDest(database.RODB, dest, authority)
+	if e != nil {
+		c.JSON(409, gin.H{"error": "drive_destination_changed"})
+		return
+	}
 	select {
 	case driveImportSlots <- struct{}{}:
 	default:
@@ -302,8 +317,8 @@ func (h *Handler) handlePostGDriveImport(c *gin.Context) {
 	tgclient.TaskMutex.Lock()
 	tgclient.TaskCancels[taskID] = cancel
 	tgclient.TaskMutex.Unlock()
-	tgclient.UpdateGoogleImportTask(taskID, owner, "processing", "Google Drive: listing", ws.GoogleImportProgress{})
-	go h.processDrivePlan(ctx, cancel, client, ref, taskID, dest, owner, admin, req.ConflictMode)
+	tgclient.UpdateGoogleImportTask(taskID, owner, "processing", "Google Drive: listing", ws.GoogleImportProgress{AccountScope: googleAccountScope(authority)})
+	go h.processDrivePlan(ctx, cancel, client, ref, taskID, pinnedDest, authority, req.ConflictMode)
 	c.JSON(200, gin.H{"task_id": taskID})
 }
 func (h *Handler) handleGetGDriveStatus(c *gin.Context) {
@@ -512,6 +527,9 @@ func checkDriveClientGrant(q database.Queryer, client *driveReadClient) error {
 	return nil
 }
 func createDriveFolderWithID(parent, name, owner string, admin bool, client *driveReadClient) (string, int64, error) {
+	return createDriveFolderGuarded(parent, name, owner, admin, client, nil)
+}
+func createDriveFolderGuarded(parent, name, owner string, admin bool, client *driveReadClient, guard func(database.Queryer) error) (string, int64, error) {
 	unlock := database.AcquireFileInsertLock(owner, parent)
 	defer unlock()
 	tx, err := database.DB.Beginx()
@@ -519,6 +537,11 @@ func createDriveFolderWithID(parent, name, owner string, admin bool, client *dri
 		return "", 0, err
 	}
 	defer tx.Rollback()
+	if guard != nil {
+		if err = guard(tx); err != nil {
+			return "", 0, err
+		}
+	}
 	if err = checkDriveClientGrant(tx, client); err != nil {
 		return "", 0, err
 	}
@@ -537,6 +560,11 @@ func createDriveFolderWithID(parent, name, owner string, admin bool, client *dri
 	if err = database.RecordDriveActivity(tx, owner, database.DriveFolderCreated, id, n, parent, 0); err != nil {
 		return "", 0, err
 	}
+	if guard != nil {
+		if err = guard(tx); err != nil {
+			return "", 0, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return "", 0, err
 	}
@@ -545,30 +573,6 @@ func createDriveFolderWithID(parent, name, owner string, admin bool, client *dri
 func createDriveFolder(parent, name, owner string, admin bool, client *driveReadClient) (string, error) {
 	p, _, e := createDriveFolderWithID(parent, name, owner, admin, client)
 	return p, e
-}
-func createEmptyDriveFile(parent, name, mime, owner string, admin bool, client *driveReadClient) error {
-	unlock := database.AcquireFileInsertLock(owner, parent)
-	defer unlock()
-	tx, err := database.DB.Beginx()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = checkDriveClientGrant(tx, client); err != nil {
-		return err
-	}
-	if err = checkDriveDestination(tx, parent, owner, admin); err != nil {
-		return err
-	}
-	n := database.GetUniqueFilename(tx, parent, name, false, 0, owner)
-	id, err := database.InsertAndGetID(tx, "INSERT INTO files (filename,path,size,mime_type,is_folder,owner) VALUES (?,?,0,?,0,?)", n, parent, mime, owner)
-	if err != nil {
-		return err
-	}
-	if err = database.RecordDriveActivity(tx, owner, database.DriveUpload, id, n, parent, 0); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 type driveImportCounts struct{ Imported, Skipped, Failed, Folders int }
@@ -610,6 +614,21 @@ func driveDestinationIdentity(q database.Queryer, p, owner string, admin bool) (
 	return id, err
 }
 
+func googleAccountScope(a workerOwner) string {
+	if a.admin {
+		sum := sha256.Sum256([]byte(a.username))
+		return "admin:" + hex.EncodeToString(sum[:])
+	}
+	return fmt.Sprintf("child:%d", a.childID)
+}
+func ownsGoogleTask(c *gin.Context, task *tgclient.UploadStatus) bool {
+	if task == nil || task.GoogleImport == nil || task.GoogleImport.AccountScope == "" {
+		return false
+	}
+	a, err := captureWorkerOwner(c)
+	return err == nil && task.Owner == a.username && task.GoogleImport.AccountScope == googleAccountScope(a)
+}
+
 // Revalidate the exact actual directory represented by this caller-owned import task.
 func (h *Handler) handleGoogleTaskDestination(c *gin.Context, taskID string) {
 	owner, admin := c.GetString("username"), c.GetBool("is_admin")
@@ -623,11 +642,16 @@ func (h *Handler) handleGoogleTaskDestination(c *gin.Context, taskID string) {
 		return
 	}
 	task := tgclient.GetTask(taskID)
-	if task == nil || task.Owner != owner || task.GoogleImport == nil {
+	if task == nil || task.Owner != owner || task.GoogleImport == nil || !ownsGoogleTask(c, task) {
 		c.JSON(404, gin.H{"error": "task_not_found"})
 		return
 	}
 	meta := task.GoogleImport
+	reader, authErr := captureWorkerOwner(c)
+	if authErr != nil || googleAccountScope(reader) != meta.AccountScope {
+		c.JSON(404, gin.H{"error": "task_not_found"})
+		return
+	}
 	if !meta.DestinationReady || meta.DestinationPath == "" {
 		c.JSON(409, gin.H{"error": "drive_destination_not_ready"})
 		return
@@ -643,6 +667,11 @@ func (h *Handler) handleGoogleTaskDestination(c *gin.Context, taskID string) {
 		return
 	}
 	defer tx.Rollback()
+	scope, role, scopeErr := database.DriveAccountScope(tx, owner)
+	if reader.check(tx) != nil || scopeErr != nil || role != admin || scope != meta.AccountScope {
+		c.JSON(404, gin.H{"error": "task_not_found"})
+		return
+	}
 	folderID, e := driveDestinationIdentity(tx, dest, owner, admin)
 	if e != nil || folderID != meta.DestinationFolderID {
 		c.JSON(404, gin.H{"error": "folder_not_found"})
@@ -655,23 +684,78 @@ func (h *Handler) handleGoogleTaskDestination(c *gin.Context, taskID string) {
 	c.Header("Cache-Control", "private, no-store")
 	c.JSON(200, gin.H{"path": unmapPath(dest, owner, admin)})
 }
-func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFunc, client *driveReadClient, ref driveRef, task, dest, owner string, admin bool, conflict string) {
+
+type driveImportUpload func(context.Context, string, string, string, string, *config.Config, string, func(*database.WrappedTx) error) (int64, string, error)
+
+func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFunc, client *driveReadClient, ref driveRef, task string, dest workerDestination, authority workerOwner, conflict string) {
+	h.processDrivePlanWithUpload(ctx, cancel, client, ref, task, dest, authority, conflict, tgclient.ProcessAuthenticatedDriveUpload)
+}
+func (h *Handler) processDrivePlanWithUpload(ctx context.Context, cancel context.CancelFunc, client *driveReadClient, ref driveRef, task string, dest workerDestination, authority workerOwner, conflict string, upload driveImportUpload) {
 	defer cancel()
+	owner, admin := authority.username, authority.admin
+	accountScope := googleAccountScope(authority)
+	sameAccount := func() bool {
+		scope, role, err := database.DriveAccountScope(database.RODB, owner)
+		if err != nil || role != admin {
+			return false
+		}
+		if admin {
+			return true
+		} // the one administrator; session separately verified
+		return scope == accountScope
+	}
+	clearOldProjection := func() {
+		tgclient.TaskMutex.Lock()
+		delete(tgclient.UploadTasks, task)
+		tgclient.TaskMutex.Unlock()
+	}
+	checkRoot := func(q database.Queryer) error {
+		if err := authority.check(q); err != nil {
+			return errors.New("drive_authorization_changed")
+		}
+		if err := checkDriveClientGrant(q, client); err != nil {
+			return err
+		}
+		return dest.check(q, authority)
+	}
+	checkParent := func(q database.Queryer, parent workerDestination) error {
+		if err := checkRoot(q); err != nil {
+			return err
+		}
+		return parent.check(q, authority)
+	}
+	// Every actual metadata or file request made by this background client is
+	// checked against the pinned session/account/grant/root. Never rebind a
+	// recreated username or same-path replacement folder.
+	client.authorize = func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return checkRoot(database.RODB)
+	}
 	defer func() { <-driveImportSlots }()
 	defer func() { tgclient.TaskMutex.Lock(); delete(tgclient.TaskCancels, task); tgclient.TaskMutex.Unlock() }()
 	plan, e := client.plan(ctx, ref, maxGDriveEntries)
 	if e != nil {
+		if !sameAccount() {
+			clearOldProjection()
+			return
+		}
 		state := "error"
 		if ctx.Err() != nil {
 			state = "cancelled"
 		}
-		tgclient.UpdateGoogleImportTask(task, owner, state, "Google Drive: listing failed ("+e.Error()+")", ws.GoogleImportProgress{Finished: true})
+		tgclient.UpdateGoogleImportTask(task, owner, state, "Google Drive: listing failed ("+e.Error()+")", ws.GoogleImportProgress{Finished: true, AccountScope: accountScope})
 		return
 	}
 	counts := driveImportCounts{Skipped: plan.Skipped}
 	total := len(plan.Files) + len(plan.Folders) + plan.Skipped
-	meta := ws.GoogleImportProgress{PlanReady: true, SourceName: plan.Name, SourceKind: plan.Kind, PlannedItems: total, PlannedFiles: len(plan.Files), PlannedFolders: len(plan.Folders), KnownBytes: plan.Bytes, UnknownSizes: plan.Unknown}
+	meta := ws.GoogleImportProgress{AccountScope: accountScope, PlanReady: true, SourceName: plan.Name, SourceKind: plan.Kind, PlannedItems: total, PlannedFiles: len(plan.Files), PlannedFolders: len(plan.Folders), KnownBytes: plan.Bytes, UnknownSizes: plan.Unknown}
 	publish := func(status, msg string, finished bool) {
+		if !sameAccount() {
+			clearOldProjection()
+			return
+		}
 		meta.ImportedFiles = counts.Imported
 		meta.CreatedFolders = counts.Folders
 		meta.SkippedItems = counts.Skipped
@@ -685,20 +769,21 @@ func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFun
 		meta.DestinationFolderID = id
 	}
 	if plan.Kind == "file" && len(plan.Files) > 0 {
-		id, err := driveDestinationIdentity(database.RODB, dest, owner, admin)
-		if err != nil {
+		if err := checkRoot(database.RODB); err != nil {
 			counts.Failed += len(plan.Files)
 			publish("error", "Google Drive: destination unavailable", true)
 			return
 		}
-		setDestination(dest, id)
+		setDestination(dest.path, dest.id)
 	}
 	publish("processing", "Google Drive: importing", false)
-	dirs := map[string]string{"": dest}
-	var transferred int64
+	dirs := map[string]workerDestination{"": dest}
+
 	grantChanged := false
+	cleanupPending := 0
+	zeroUnsupported := 0
 	for _, folder := range plan.Folders {
-		if checkDriveClientGrant(database.RODB, client) != nil {
+		if checkRoot(database.RODB) != nil {
 			grantChanged = true
 			break
 		}
@@ -706,9 +791,14 @@ func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFun
 			break
 		}
 		if parent, ok := dirs[folder.Parent]; ok {
-			p, id, err := createDriveFolderWithID(parent, folder.Name, owner, admin, client)
+			p, id, err := createDriveFolderGuarded(parent.path, folder.Name, owner, admin, client, func(q database.Queryer) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return checkParent(q, parent)
+			})
 			if err == nil {
-				dirs[folder.Rel] = p
+				dirs[folder.Rel] = workerDestination{p, id}
 				counts.Folders++
 				if folder.Parent == "" && plan.Kind == "folder" {
 					setDestination(p, id)
@@ -721,8 +811,12 @@ func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFun
 		}
 		publish("processing", "Google Drive: importing", false)
 	}
+	// Reserve deterministic names in plan order before interleaving files.
+	// The exact name is checked again inside each guarded insert transaction.
+	var jobs []driveFileJob
+	claims := driveNameClaims{}
 	for _, f := range plan.Files {
-		if grantChanged || checkDriveClientGrant(database.RODB, client) != nil {
+		if grantChanged || checkRoot(database.RODB) != nil {
 			grantChanged = true
 			break
 		}
@@ -730,62 +824,144 @@ func (h *Handler) processDrivePlan(ctx context.Context, cancel context.CancelFun
 			break
 		}
 		parent, ok := dirs[f.Parent]
-		if !ok || checkDriveDestination(database.RODB, parent, owner, admin) != nil {
+		if !ok || checkParent(database.RODB, parent) != nil {
 			counts.Failed++
-			publish("processing", "Google Drive: importing", false)
 			continue
 		}
-		if conflict == "skip" {
-			var existing int
-			err := database.RODB.Get(&existing, "SELECT id FROM files WHERE path=? AND filename=? AND owner=? AND deleted_at IS NULL LIMIT 1", parent, f.Name, owner)
-			if err == nil {
-				counts.Skipped++
-				publish("processing", "Google Drive: importing", false)
-				continue
-			}
-			if err != sql.ErrNoRows {
-				counts.Failed++
-				publish("processing", "Google Drive: importing", false)
-				continue
-			}
+		// Ordinary storage currently has no supported visible/downloadable zero
+		// representation without a Telegram message. Do not create hidden rows
+		// or claim successful imports for these source items.
+		if f.Size == 0 {
+			counts.Skipped++
+			zeroUnsupported++
+			continue
 		}
-		pathname, n, err := client.download(ctx, f, h.cfg.TempDir, maxGDriveJobBytes-transferred)
-		transferred += n
+		name, skip, err := driveClaimFilename(database.RODB, claims, parent.path, f.Name, owner, conflict)
 		if err != nil {
 			counts.Failed++
-			publish("processing", "Google Drive: importing", false)
 			continue
 		}
-		err = func() error {
-			defer os.Remove(pathname)
-			if ctx.Err() != nil {
-				return ctx.Err()
+		if skip {
+			counts.Skipped++
+			continue
+		}
+		f.Name = name
+		jobs = append(jobs, driveFileJob{file: f, parent: parent.path, parentID: parent.id})
+	}
+	publish("processing", "Google Drive: importing", false)
+	if !grantChanged && ctx.Err() == nil && len(jobs) > 0 {
+		budget := newDriveByteBudget(maxGDriveJobBytes)
+		workers := driveImportConcurrency(h.cfg.UploadConcurrency)
+		runDriveFilePool(ctx, workers, jobs, func(workerCtx context.Context, job driveFileJob) (out driveFileResult) {
+			f, parent := job.file, workerDestination{job.parent, job.parentID}
+			check := func() driveFileResult {
+				if checkRoot(database.RODB) != nil {
+					return driveFileGrantChanged
+				}
+				if workerCtx.Err() != nil || checkParent(database.RODB, parent) != nil {
+					return driveFileFailed
+				}
+				return driveFileImported // authorized to continue, not a commit claim
 			}
-			if e := checkDriveClientGrant(database.RODB, client); e != nil {
-				return e
+			if status := check(); status != driveFileImported {
+				return status
+			}
+			allow, err := budget.reserve(workerCtx, f)
+			if err != nil {
+				return driveFileFailed
+			}
+			finishedBudget := false
+			defer func() {
+				if !finishedBudget {
+					budget.finish(allow, 0)
+				}
+			}()
+			release, err := driveTempReservations.take(workerCtx, allow, func() (int64, error) {
+				return driveTempFree(h.cfg.TempDir)
+			})
+			if err != nil {
+				return driveFileFailed
+			}
+			defer release()
+			if status := check(); status != driveFileImported {
+				return status
+			}
+			// Each worker owns only a shallow copy of the immutable client config;
+			// transport/grant shared, authorization callback exact to its parent.
+			fileClient := *client
+			fileClient.authorize = func(ctx context.Context) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return checkParent(database.RODB, parent)
+			}
+			pathname, n, err := fileClient.download(workerCtx, f, h.cfg.TempDir, allow)
+			if pathname != "" {
+				defer func() {
+					if !cleanupDriveTemp(pathname) {
+						out |= driveFileCleanupPending
+						log.Print("[Google Drive] temporary cleanup requires review; retained bytes accounted in free-space checks")
+					}
+				}()
+			}
+			within := budget.finish(allow, n)
+			finishedBudget = true
+			if status := check(); status != driveFileImported {
+				return status
+			}
+			if err != nil || !within {
+				return driveFileFailed
 			}
 			if n == 0 {
-				return createEmptyDriveFile(parent, f.Name, f.MIME, owner, admin, client)
+				return driveFileZeroUnsupported
 			}
-			_, _, e := tgclient.ProcessFileRequestUpload(ctx, pathname, f.Name, parent, f.MIME, "", h.cfg, owner, func(tx *database.WrappedTx) error {
-				if e := checkDriveClientGrant(tx, client); e != nil {
-					return e
+			_, _, err = upload(workerCtx, pathname, f.Name, parent.path, f.MIME, h.cfg, owner, func(tx *database.WrappedTx) error {
+				if err := workerCtx.Err(); err != nil {
+					return err
 				}
-				return checkDriveDestination(tx, parent, owner, admin)
+				return checkParent(tx, parent)
 			})
-			return e
-		}()
-		if err != nil {
-			counts.Failed++
-		} else {
-			counts.Imported++
-		}
-		publish("processing", "Google Drive: importing", false)
+			if err == nil {
+				return driveFileImported
+			}
+			if checkRoot(database.RODB) != nil {
+				return driveFileGrantChanged
+			}
+			if conflict == "skip" && errors.Is(err, tgclient.ErrDriveImportNameConflict) {
+				return driveFileSkipped
+			}
+			return driveFileFailed
+		}, func(out driveFileResult) {
+			if out&driveFileCleanupPending != 0 {
+				cleanupPending++
+			}
+			switch out &^ driveFileCleanupPending {
+			case driveFileImported:
+				counts.Imported++
+			case driveFileSkipped:
+				counts.Skipped++
+			case driveFileZeroUnsupported:
+				counts.Skipped++
+				zeroUnsupported++
+			case driveFileGrantChanged:
+				grantChanged = true
+				counts.Failed++
+			default:
+				counts.Failed++
+			}
+			publish("processing", "Google Drive: importing", false)
+		})
 	}
 	status, _, msg := driveFinalResult(counts, total, ctx.Err() != nil)
-	if ctx.Err() == nil && (grantChanged || checkDriveClientGrant(database.RODB, client) != nil) {
+	if ctx.Err() == nil && (grantChanged || checkRoot(database.RODB) != nil) {
 		status = "error"
-		msg += " · authorization changed; remaining items not imported"
+		msg += " · authorization or destination changed; remaining items not imported"
+	}
+	if zeroUnsupported > 0 {
+		msg += fmt.Sprintf(" · %d zero-byte file(s) skipped; storage does not support empty files", zeroUnsupported)
+	}
+	if cleanupPending > 0 {
+		msg += fmt.Sprintf(" · %d temporary cleanup(s) require review", cleanupPending)
 	}
 	publish(status, msg, true)
 }

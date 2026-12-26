@@ -23,9 +23,10 @@ type Hub struct {
 }
 
 type client struct {
-	hub      *Hub
-	conn     *websocket.Conn
-	username string
+	hub                        *Hub
+	conn                       *websocket.Conn
+	username                   string
+	googleScope, googleSession string // internal exact account generation/session, never serialized
 }
 
 func NewHub() *Hub {
@@ -68,18 +69,28 @@ func (h *Hub) Run(ctx context.Context) {
 // BroadcastToUser sends a message only to clients belonging to a specific user.
 // The mutex is released before writing to avoid blocking the hub if a client is slow.
 func (h *Hub) BroadcastToUser(ctx context.Context, username string, message []byte) {
+	h.broadcastToUser(ctx, username, "", message)
+}
+
+// Google task events contain private source/destination names. Match the
+// incarnation captured at the websocket handshake AND revalidate the session
+// and account before sending. Other legacy event types are not changed here.
+func (h *Hub) broadcastToUser(ctx context.Context, username, googleScope string, message []byte) {
 	// Snapshot the target clients first, then release the lock before writing.
 	// This prevents a slow/stalled connection from blocking the entire hub.
 	h.mu.Lock()
 	var targets []*client
 	for c := range h.clients {
-		if c.username == username {
+		if c.username == username && (googleScope == "" || c.googleScope == googleScope) {
 			targets = append(targets, c)
 		}
 	}
 	h.mu.Unlock()
 
 	for _, c := range targets {
+		if googleScope != "" && googleSocketScope(c.username, c.googleSession) != googleScope {
+			continue
+		}
 		err := c.conn.Write(ctx, websocket.MessageText, message)
 		if err != nil {
 			log.Printf("websocket write error for user %s: %v", username, err)
@@ -115,6 +126,34 @@ func GetHub() *Hub {
 	return globalHub
 }
 
+func googleSocketScope(username, token string) string {
+	if username == "" || token == "" || database.RODB == nil {
+		return ""
+	}
+	tx, err := database.RODB.Beginx()
+	if err != nil {
+		return ""
+	}
+	defer tx.Rollback()
+	var row struct {
+		Username string     `db:"username"`
+		Expires  *time.Time `db:"expires_at"`
+	}
+	if tx.Get(&row, "SELECT username,expires_at FROM sessions WHERE token=?", token) != nil || row.Username != username || row.Expires == nil || !row.Expires.After(time.Now()) {
+		return ""
+	}
+	scope, admin, err := database.DriveAccountScope(tx, username)
+	if err != nil {
+		return ""
+	}
+	if !admin {
+		var force bool
+		if tx.Get(&force, "SELECT force_password_change FROM child_accounts WHERE username=?", username) != nil || force {
+			return ""
+		}
+	}
+	return scope
+}
 func HandleWebSocket(w http.ResponseWriter, r *http.Request, username string) {
 	siteURL := strings.TrimRight(database.GetSetting("site_url"), "/")
 	origin := r.Header.Get("Origin")
@@ -144,6 +183,11 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request, username string) {
 
 	hub := GetHub()
 	cl := &client{hub: hub, conn: c, username: username}
+	if cookie, e := r.Cookie("session_token"); e == nil {
+		if scope := googleSocketScope(username, cookie.Value); scope != "" {
+			cl.googleScope, cl.googleSession = scope, cookie.Value
+		}
+	}
 	hub.register <- cl
 
 	// Keep connection alive and handle disconnection
@@ -176,6 +220,7 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request, username string) {
 }
 
 type GoogleImportProgress struct {
+	AccountScope        string `json:"-"` // immutable account incarnation, internal only
 	Revision            int64  `json:"revision"`
 	PlanReady           bool   `json:"plan_ready"`
 	Finished            bool   `json:"finished"`
@@ -260,5 +305,12 @@ func BroadcastTaskUpdate(owner, taskID, status string, percent int, msg string, 
 	}
 
 	// Targeted broadcast
+	if update.GoogleImport != nil {
+		// Never downgrade private Google events to username-only broadcast.
+		if scope := update.GoogleImport.AccountScope; scope != "" {
+			go GetHub().broadcastToUser(context.Background(), owner, scope, data)
+		}
+		return
+	}
 	go GetHub().BroadcastToUser(context.Background(), owner, data)
 }

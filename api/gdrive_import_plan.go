@@ -94,6 +94,7 @@ type driveReadClient struct {
 	token      func(context.Context) string
 	grantOwner string
 	grantID    string
+	authorize  func(context.Context) error // pinned import authority, nil for foreground preview
 }
 
 func newDriveReadClient(key string, token func(context.Context) string) *driveReadClient {
@@ -119,6 +120,11 @@ func (d *driveReadClient) get(ctx context.Context, suffix string, params url.Val
 		params = url.Values{}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
+		if d.authorize != nil {
+			if err := d.authorize(ctx); err != nil {
+				return nil, err
+			}
+		}
 		endpoint := d.base + suffix + "?" + params.Encode()
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if e != nil {
@@ -141,6 +147,12 @@ func (d *driveReadClient) get(ctx context.Context, suffix string, params url.Val
 		}
 		resp, err := d.http.Do(req)
 		if err == nil && resp.StatusCode == http.StatusOK {
+			if d.authorize != nil {
+				if e := d.authorize(ctx); e != nil {
+					resp.Body.Close()
+					return nil, e
+				}
+			}
 			return resp, nil
 		}
 		if err != nil {
@@ -182,6 +194,9 @@ func (d *driveReadClient) readJSON(ctx context.Context, suffix string, q url.Val
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
 		return errors.New("drive_bad_metadata")
+	}
+	if d.authorize != nil {
+		return d.authorize(ctx)
 	}
 	return nil
 }
@@ -413,8 +428,11 @@ func (d *driveReadClient) download(ctx context.Context, f drivePlanFile, tempDir
 	success := false
 	defer func() {
 		tmp.Close()
-		if !success {
-			os.Remove(p)
+		if !success && !cleanupDriveTemp(p) {
+			// Return the private temp path only to the internal worker so it
+			// can retry exact cleanup and report a sanitized warning. Never
+			// return this path as metadata or send it to Telegram.
+			pathname = p
 		}
 	}()
 	n, e := io.Copy(tmp, io.LimitReader(resp.Body, capBytes+1))

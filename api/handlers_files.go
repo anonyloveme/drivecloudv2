@@ -378,6 +378,10 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 	// task ID could finish it with their own filename/path and receive the
 	// other user's bytes as a file in their own storage.
 	if existing := tgclient.GetTask(taskID); existing != nil {
+		if existing.GoogleImport != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": "invalid_task_id"})
+			return
+		}
 		if existing.Owner != "" && existing.Owner != username {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
@@ -677,6 +681,10 @@ func (h *Handler) handlePostRemoteUpload(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid_task_id"})
 		return
 	}
+	if existing := tgclient.GetTask(taskID); existing != nil && existing.GoogleImport != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "invalid_task_id"})
+		return
+	}
 	go tgclient.ProcessRemoteUpload(context.Background(), remoteURL, dbPath, taskID, h.cfg, overwrite, username)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -776,8 +784,8 @@ func (h *Handler) handleGetTasks(c *gin.Context) {
 		}
 	}
 	snapshot := tgclient.GetTasksForOwner(username, known)
-	for id := range snapshot {
-		if remoteWorkerID(id) && !h.ownsWorkerTask(c, id) {
+	for id, task := range snapshot {
+		if (remoteWorkerID(id) && !h.ownsWorkerTask(c, id)) || (task.GoogleImport != nil && !ownsGoogleTask(c, task)) {
 			delete(snapshot, id)
 		}
 	}
@@ -792,6 +800,14 @@ func (h *Handler) handleCancelUpload(c *gin.Context) {
 	username := c.GetString("username")
 	if remoteWorkerID(taskID) {
 		h.cancelIsolatedWorker(c, taskID)
+		return
+	}
+	if task := tgclient.GetTask(taskID); task != nil && task.GoogleImport != nil {
+		if !ownsGoogleTask(c, task) || !tgclient.CancelTask(taskID, username) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "task_not_found"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
 		return
 	}
 	if !validUploadTaskID(taskID) {
@@ -1423,7 +1439,7 @@ func (h *Handler) handleGetProgress(c *gin.Context) {
 	// Only the account that started a task may read its progress: task IDs are
 	// client-chosen, so without this check any user could read another
 	// account's filenames, sizes and progress.
-	if task == nil || task.Owner != username {
+	if task == nil || task.Owner != username || (task.GoogleImport != nil && !ownsGoogleTask(c, task)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
@@ -1769,7 +1785,7 @@ func (h *Handler) handleGetPublicTaskStatusAPI(c *gin.Context) {
 		return
 	}
 	task := tgclient.GetTask(taskID)
-	if task == nil || task.Owner != username {
+	if task == nil || task.Owner != username || task.GoogleImport != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Task not found"})
 		return
 	}
@@ -1811,6 +1827,10 @@ func (h *Handler) handleDeletePublicTaskAPI(c *gin.Context) {
 
 	taskID := c.Param("task_id")
 	if remoteWorkerID(taskID) {
+		c.JSON(404, gin.H{"error": "task_not_found"})
+		return
+	}
+	if task := tgclient.GetTask(taskID); task != nil && task.GoogleImport != nil {
 		c.JSON(404, gin.H{"error": "task_not_found"})
 		return
 	}

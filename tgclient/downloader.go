@@ -117,7 +117,7 @@ func (r *tgFileReader) Read(p []byte) (int, error) {
 	r.offset += int64(n)
 
 	// Trigger prefetch for the NEXT chunk when we reach the midpoint of current chunk.
-	// Uses a different bot than the sync fallback to spread rate-limit across sessions.
+	// Uses the same client that resolved this location; never share file references across clients.
 	if inChunkOffset >= int64(len(r.chunkData))/2 {
 		r.triggerPrefetch(r.chunkOffset+chunkSize, chunkSize)
 	}
@@ -126,8 +126,8 @@ func (r *tgFileReader) Read(p []byte) (int, error) {
 }
 
 // triggerPrefetch launches a single background goroutine to fetch the next chunk
-// using a different bot than the synchronous fallback path. This spreads the
-// Telegram rate-limit across sessions without overwhelming a single DC.
+// using the exact client that resolved the file reference. It may be the
+// verified main account after the selected bot could not read the message.
 func (r *tgFileReader) triggerPrefetch(offset int64, limit int64) {
 	if offset >= r.size {
 		return
@@ -151,12 +151,9 @@ func (r *tgFileReader) triggerPrefetch(offset int64, limit int64) {
 	go func() {
 		defer func() { <-r.prefetchSem }()
 
-		// Use a different bot than the one used for sync fallback
-		fetchAPI := r.scope.nextAPI()
-		if fetchAPI == nil {
-			return
-		}
-		data, err := r.fetchChunk(fetchAPI, offset, limit)
+		// A file reference resolved by one client must not be used by a
+		// different client, especially the bot that could not read it.
+		data, err := r.fetchChunk(r.api, offset, limit)
 		if err != nil {
 			return
 		}
@@ -190,9 +187,9 @@ func (r *tgFileReader) fetchChunk(api *tg.Client, offset int64, limit int64) ([]
 		}
 		if err == nil {
 			// Check for incomplete reads (less bytes than requested limit and not EOF)
-			if fileObj, ok := res.(*tg.UploadFile); ok {
+			if fileObj, ok := res.(*tg.UploadFile); ok && fileObj != nil {
 				if len(fileObj.Bytes) < int(limit) && offset+int64(len(fileObj.Bytes)) < r.size {
-					err = fmt.Errorf("incomplete read from telegram: got %d bytes, expected %d", len(fileObj.Bytes), limit)
+					err = ordinaryFailure("fetch", "incomplete", nil)
 					// Sleep briefly and retry
 					select {
 					case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
@@ -232,19 +229,25 @@ func (r *tgFileReader) fetchChunk(api *tg.Client, offset int64, limit int64) ([]
 		}
 	}
 	if err != nil {
-		return nil, err
+		if _, typed := err.(*ordinaryReadError); typed {
+			return nil, err
+		}
+		return nil, ordinaryRPCFailure("fetch", err)
 	}
 
 	switch result := res.(type) {
 	case *tg.UploadFile:
+		if result == nil {
+			return nil, ordinaryFailure("fetch", "unexpected_response", nil)
+		}
 		if len(result.Bytes) == 0 && offset < r.size {
-			return nil, fmt.Errorf("unexpected end of file from telegram at offset %d (expected %d)", offset, r.size)
+			return nil, ordinaryFailure("fetch", "unexpected_eof", io.ErrUnexpectedEOF)
 		}
 		return result.Bytes, nil
 	case *tg.UploadFileCDNRedirect:
-		return nil, fmt.Errorf("CDN redirect not supported")
+		return nil, ordinaryFailure("fetch", "cdn_redirect", nil)
 	default:
-		return nil, fmt.Errorf("unexpected type %T", res)
+		return nil, ordinaryFailure("fetch", "unexpected_response", nil)
 	}
 }
 
@@ -380,7 +383,7 @@ func ServeTelegramFile(c *http.Request, w http.ResponseWriter, file database.Fil
 	// In particular, do not construct a lazy multipart reader against a
 	// disconnected Telegram client and end up panicking during its first Read.
 	if cfg == nil || !IsSystemReady() || !IsRunning() || !IsAuthorized() {
-		return fmt.Errorf("media_storage_unavailable")
+		return ordinaryFailure("readiness", "not_ready", nil)
 	}
 	reader, err := GetTelegramFileReader(c.Context(), file, cfg)
 	if err != nil {
@@ -418,7 +421,7 @@ func serveOpenedTelegramFile(c *http.Request, w http.ResponseWriter, file databa
 		for _, name := range []string{"Content-Length", "Content-Range", "Content-Disposition", "Content-Type", "Last-Modified", "ETag"} {
 			w.Header().Del(name)
 		}
-		return fmt.Errorf("media_storage_read_failed")
+		return boundedOrdinaryReadError(observed.readError)
 	}
 	deferred.commit()
 	return nil
@@ -428,7 +431,7 @@ func GetTelegramFileReader(ctx context.Context, file database.File, cfg *config.
 	// All callers must already resolve an authorized owner/file. Do not reuse
 	// cache locations on behalf of an unowned or structurally invalid row.
 	if file.ID <= 0 || file.Owner == "" || file.IsFolder || file.Size < 0 {
-		return nil, fmt.Errorf("invalid_file_reference")
+		return nil, ordinaryFailure("row", "invalid_reference", nil)
 	}
 	scope, e := bindOrdinaryReadScope(cfg)
 	if e != nil {
@@ -436,7 +439,7 @@ func GetTelegramFileReader(ctx context.Context, file database.File, cfg *config.
 	}
 	parts, e := database.GetFileParts(file.ID)
 	if e != nil {
-		return nil, e
+		return nil, ordinaryFailure("row", "parts_read_failed", e)
 	}
 	if len(parts) > 1 {
 		// Validate the referenced parts, then pin them to the same immutable
@@ -444,18 +447,18 @@ func GetTelegramFileReader(ctx context.Context, file database.File, cfg *config.
 		var total int64
 		for i, part := range parts {
 			if part.FileID != file.ID || part.MessageID <= 0 || part.Size <= 0 || part.Size > file.Size-total || (i > 0 && part.PartIndex <= parts[i-1].PartIndex) {
-				return nil, fmt.Errorf("invalid_file_parts")
+				return nil, ordinaryFailure("row", "invalid_parts", nil)
 			}
 			total += part.Size
 		}
 		if total != file.Size {
-			return nil, fmt.Errorf("invalid_file_parts")
+			return nil, ordinaryFailure("row", "invalid_parts", nil)
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		return &multiPartReader{ctx: ctx, cancel: cancel, parts: parts, size: file.Size, scope: scope, archiveIdentity: archiveIdentityForFile(scope, file), owner: file.Owner, fileID: file.ID}, nil
 	}
 	if file.MessageID == nil || *file.MessageID <= 0 {
-		return nil, fmt.Errorf("file has no message ID")
+		return nil, ordinaryFailure("row", "message_reference_missing", nil)
 	}
 	return getSinglePartReader(ctx, *file.MessageID, file.Size, scope, file.ID, file.Owner)
 }
@@ -466,7 +469,7 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, scope
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	key := ordinaryLocationKey{scope: scope.key, owner: owner, fileID: fileID, messageID: msgID, size: size}
-	if cached := ordinaryLocations.get(key, time.Now()); cached != nil && scope.contains(cached.api) && scope.still() {
+	if cached := ordinaryLocations.get(key, time.Now()); cached != nil && scope.canResolve(cached.api) && scope.still() {
 		return &tgFileReader{ctx: ctx, cancel: cancel, api: cached.api, loc: cached.loc, scope: scope, archiveIdentity: archiveIdentity(scope, owner, fileID, msgID, size), size: size, prefetchChunks: make(map[int64][]byte), prefetchSem: make(chan struct{}, 1)}, nil
 	}
 	// Resolve only the pinned configured peer, through a pinned client.
@@ -474,12 +477,21 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, scope
 		if !scope.still() || !scope.contains(targetApi) {
 			return nil, errOrdinaryScopeChanged
 		}
+		if !scope.canResolve(targetApi) {
+			return nil, ordinaryFailure("peer", "client_unavailable", nil)
+		}
 		peer, err := resolveLogGroup(ctx, targetApi, scope.key.config.group)
 		if err != nil {
-			return nil, err
+			return nil, ordinaryRPCFailure("peer", err)
 		}
-		if !scope.still() || !scope.key.peer.matchesResolved(peer) {
+		if !scope.still() {
 			return nil, errOrdinaryScopeChanged
+		}
+		if !scope.key.peer.matchesResolved(peer) {
+			return nil, ordinaryFailure("peer", "peer_mismatch", errOrdinaryScopeChanged)
+		}
+		if !scope.canResolve(targetApi) {
+			return nil, ordinaryFailure("peer", "client_unavailable", nil)
 		}
 
 		var msgs tg.MessageClassArray
@@ -492,28 +504,20 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, scope
 				ID: []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}},
 			})
 			if err != nil {
-				return nil, err
+				return nil, ordinaryRPCFailure("message_rpc", err)
 			}
-			switch m := res.(type) {
-			case *tg.MessagesMessages:
-				msgs = m.Messages
-			case *tg.MessagesMessagesSlice:
-				msgs = m.Messages
-			case *tg.MessagesChannelMessages:
-				msgs = m.Messages
+			msgs, err = ordinaryResponseMessages(res)
+			if err != nil {
+				return nil, err
 			}
 		} else {
 			res, err := targetApi.MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
 			if err != nil {
-				return nil, err
+				return nil, ordinaryRPCFailure("message_rpc", err)
 			}
-			switch m := res.(type) {
-			case *tg.MessagesMessages:
-				msgs = m.Messages
-			case *tg.MessagesMessagesSlice:
-				msgs = m.Messages
-			case *tg.MessagesChannelMessages:
-				msgs = m.Messages
+			msgs, err = ordinaryResponseMessages(res)
+			if err != nil {
+				return nil, err
 			}
 		}
 
@@ -524,88 +528,13 @@ var getSinglePartReader = func(ctx context.Context, msgID int, size int64, scope
 		if err != nil {
 			return nil, err
 		}
-
-		if docMedia, ok := msg.Media.(*tg.MessageMediaDocument); ok && docMedia != nil {
-			doc, ok := docMedia.Document.(*tg.Document)
-			if !ok || doc == nil || doc.ID <= 0 {
-				return nil, fmt.Errorf("document is empty")
-			}
-			if doc.Size != size {
-				return nil, fmt.Errorf("document_size_mismatch")
-			}
-			return doc.AsInputDocumentFileLocation(), nil
+		if !scope.canResolve(targetApi) {
+			return nil, ordinaryFailure("peer", "client_unavailable", nil)
 		}
-
-		if photoMedia, ok := msg.Media.(*tg.MessageMediaPhoto); ok && photoMedia != nil {
-			photo, ok := photoMedia.Photo.(*tg.Photo)
-			if !ok || photo == nil || photo.ID <= 0 {
-				return nil, fmt.Errorf("photo is empty")
-			}
-			// Find the best photo size available (largest w/h/size)
-			var bestSizeClass tg.PhotoSizeClass
-			var maxArea int
-			for _, sz := range photo.Sizes {
-				switch s := sz.(type) {
-				case *tg.PhotoSize:
-					area := s.W * s.H
-					if area > maxArea {
-						maxArea = area
-						bestSizeClass = sz
-					}
-				case *tg.PhotoSizeProgressive:
-					area := s.W * s.H
-					if area > maxArea {
-						maxArea = area
-						bestSizeClass = sz
-					}
-				case *tg.PhotoCachedSize:
-					area := s.W * s.H
-					if area > maxArea {
-						maxArea = area
-						bestSizeClass = sz
-					}
-				}
-			}
-
-			if bestSizeClass == nil && len(photo.Sizes) > 0 {
-				bestSizeClass = photo.Sizes[len(photo.Sizes)-1]
-			}
-
-			if bestSizeClass == nil {
-				return nil, fmt.Errorf("no valid photo sizes found")
-			}
-
-			return &tg.InputPhotoFileLocation{
-				ID:            photo.ID,
-				AccessHash:    photo.AccessHash,
-				FileReference: photo.FileReference,
-				ThumbSize:     bestSizeClass.GetType(),
-			}, nil
-		}
-
-		return nil, fmt.Errorf("media type not supported for download: %T", msg.Media)
+		return ordinaryMediaLocation(msg, size)
 	}
 
-	api := scope.nextAPI()
-	if api == nil {
-		cancel()
-		return nil, errOrdinaryScopeChanged
-	}
-	loc, err := resolve(api)
-
-	// Fallback only to the same verified scope's main client.
-	if err != nil && api != scope.mainAPI && scope.still() {
-		// Only retry for specific "not found" or "no media" errors which usually indicate permission issues in bot pool
-		errStr := err.Error()
-		if strings.Contains(errStr, "not found") || strings.Contains(errStr, "no media") {
-			mainApi := scope.mainAPI
-			if locRetry, errRetry := resolve(mainApi); errRetry == nil {
-				api = mainApi
-				loc = locRetry
-				err = nil
-			}
-		}
-	}
+	api, loc, err := resolveOrdinaryWithMain(ctx, scope.nextAPI(), scope.mainAPI, scope.still, resolve)
 
 	if err != nil {
 		cancel()

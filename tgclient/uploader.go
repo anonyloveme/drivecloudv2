@@ -390,6 +390,17 @@ func CancelTask(taskID string, username string) bool {
 		TaskMutex.Unlock()
 		return false
 	}
+	if ok && status.GoogleImport != nil {
+		if database.RODB == nil {
+			TaskMutex.Unlock()
+			return false
+		}
+		scope, _, err := database.DriveAccountScope(database.RODB, username)
+		if err != nil || scope == "" || status.GoogleImport.AccountScope != scope {
+			TaskMutex.Unlock()
+			return false
+		}
+	}
 
 	// If not in memory, verify owner from database (for chunked uploads still in progress)
 	if !ok {
@@ -1168,7 +1179,25 @@ func ProcessFileRequestUpload(ctx context.Context, filePath, filename, path, mim
 	return processCompleteUploadSync(ctx, filePath, filename, path, mimeType, taskID, cfg, false, owner, guard, uploadPartsCore)
 }
 
-func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, overwrite bool, owner string, guard func(*database.WrappedTx) error, sendParts func(context.Context, io.ReaderAt, int64, string, int, *config.Config, *parallelProgressTracker) ([]partResult, error)) (fileID int64, finalName string, err error) {
+// ProcessAuthenticatedDriveUpload is only for Google Drive import after its
+// owner, grant, destination and planned filename have been checked. It keeps
+// all guarded metadata/send checks and enables bounded image thumbnails from
+// the pinned descriptor, unlike anonymous File Request uploads.
+func ProcessAuthenticatedDriveUpload(ctx context.Context, filePath, filename, path, mimeType string, cfg *config.Config, owner string, guard func(*database.WrappedTx) error) (int64, string, error) {
+	if guard == nil {
+		return 0, "", fmt.Errorf("missing authenticated drive guard")
+	}
+	return processCompleteUploadSyncOptions(ctx, filePath, filename, path, mimeType, "", cfg, false, owner, guard, uploadPartsCore, true)
+}
+
+func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, overwrite bool, owner string, guard func(*database.WrappedTx) error, sendParts func(context.Context, io.ReaderAt, int64, string, int, *config.Config, *parallelProgressTracker) ([]partResult, error)) (int64, string, error) {
+	return processCompleteUploadSyncOptions(ctx, filePath, filename, path, mimeType, taskID, cfg, overwrite, owner, guard, sendParts, false)
+}
+
+func processCompleteUploadSyncOptions(ctx context.Context, filePath, filename, path, mimeType, taskID string, cfg *config.Config, overwrite bool, owner string, guard func(*database.WrappedTx) error, sendParts func(context.Context, io.ReaderAt, int64, string, int, *config.Config, *parallelProgressTracker) ([]partResult, error), authenticatedDrive bool) (fileID int64, finalName string, err error) {
+	if authenticatedDrive && (guard == nil || overwrite) {
+		return 0, "", fmt.Errorf("invalid authenticated drive upload")
+	}
 	if taskID != "" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
@@ -1224,7 +1253,7 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		if overwrite {
 			return 0, "", fmt.Errorf("guarded overwrite forbidden")
 		}
-		fileID, uniqueFilename, dbErr = reserveGuardedUpload(ctx, guard, filename, path, mimeType, owner, fileSize)
+		fileID, uniqueFilename, dbErr = reserveGuardedUpload(ctx, guard, filename, path, mimeType, owner, fileSize, authenticatedDrive)
 	} else {
 		unlockInsert := database.AcquireFileInsertLock(owner, path)
 		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
@@ -1313,9 +1342,41 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 	var localThumb *string
 	if guard == nil {
 		localThumb = utils.CreateLocalThumbnail(filePath, mimeType, cfg.FFMPEGPath)
+	} else if authenticatedDrive && verifyUploadGuard(ctx, guard) == nil {
+		st, statErr := f.Stat()
+		if statErr == nil && guardedSourceRegular(st) && st.Size() == fileSize && st.ModTime().Equal(fileInfo.ModTime()) {
+			localThumb, _ = utils.CreateDriveImageThumbnail(f, fileSize, mimeType)
+		}
 	}
 	if localThumb != nil {
-		database.DB.Exec("UPDATE files SET thumb_path = ? WHERE id = ?", *localThumb, fileID)
+		if authenticatedDrive {
+			// This is optional post-commit metadata, never another transfer.
+			// Do not attach it to a deleted/replaced/moved row or a revoked grant.
+			attached := false
+			tx, e := database.DB.Beginx()
+			if e == nil {
+				if ctx.Err() == nil && guard(tx) == nil && len(parts) > 0 {
+					result, updateErr := tx.Exec("UPDATE files SET thumb_path = ? WHERE id = ? AND owner = ? AND path = ? AND message_id = ? AND deleted_at IS NULL AND thumb_path IS NULL", *localThumb, fileID, owner, path, parts[0].msgID)
+					if updateErr == nil {
+						rows, rowErr := result.RowsAffected()
+						if rowErr == nil && rows == 1 && tx.Commit() == nil {
+							attached = true
+						}
+					}
+				}
+				_ = tx.Rollback()
+			}
+			if !attached {
+				// A commit error can be ambiguous. Never remove a thumbnail
+				// unless the database positively proves it is unreferenced.
+				var refs int
+				if database.RODB.Get(&refs, "SELECT COUNT(*) FROM files WHERE thumb_path = ?", *localThumb) == nil && refs == 0 {
+					_ = os.Remove(*localThumb)
+				}
+			}
+		} else {
+			database.DB.Exec("UPDATE files SET thumb_path = ? WHERE id = ?", *localThumb, fileID)
+		}
 	}
 
 	return fileID, uniqueFilename, nil
@@ -1405,12 +1466,19 @@ func GetActiveTasks(username string) map[string]*UploadStatus {
 // GetTasksForOwner returns active tasks and terminal snapshots only for IDs
 // explicitly requested by the same owner. A missing ID is not a success.
 func GetTasksForOwner(username string, known map[string]struct{}) map[string]*UploadStatus {
+	var currentScope string
+	if database.RODB != nil {
+		currentScope, _, _ = database.DriveAccountScope(database.RODB, username)
+	}
 	TaskMutex.Lock()
 	defer TaskMutex.Unlock()
 
 	tasks := make(map[string]*UploadStatus)
 	for id, status := range UploadTasks {
 		if status.Owner != username {
+			continue
+		}
+		if status.GoogleImport != nil && (currentScope == "" || status.GoogleImport.AccountScope != currentScope) {
 			continue
 		}
 		// Only expose tasks that are still running. Finished tasks linger in
