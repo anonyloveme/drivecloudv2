@@ -124,6 +124,8 @@ func workerCode(e error) string {
 		return "worker_session_required"
 	case errors.Is(e, remoteworker.ErrUnavailable):
 		return "worker_isolation_unavailable"
+	case errors.Is(e, remoteworker.ErrUnsupportedCookieTarget):
+		return "unsupported_cookie_target"
 	case errors.Is(e, remoteworker.ErrDenied):
 		return "worker_request_denied"
 	case errors.Is(e, remoteworker.ErrInvalid):
@@ -138,7 +140,7 @@ func workerHTTPError(c *gin.Context, e error) {
 	switch code {
 	case "worker_session_required":
 		status = http.StatusUnauthorized
-	case "worker_request_denied":
+	case "worker_request_denied", "unsupported_cookie_target":
 		status = http.StatusBadRequest
 	case "invalid_worker_result", "worker_result_unknown":
 		status = http.StatusBadGateway

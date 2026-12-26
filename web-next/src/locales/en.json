@@ -340,6 +340,7 @@
     "worker_use_cookies": "Use my cookies for this HTTPS request",
     "worker_cookie_requires_protected_file": "The existing cookie file is not protected. Upload it again if you need to use it.",
     "worker_cookie_https_required": "Cookies require an HTTPS address.",
+    "unsupported_cookie_target": "This target or provider is not supported with cookies. Uncheck cookie use to try again without cookies, or ask your administrator to configure an approved provider.",
     "worker_request_denied": "This request or download source is not supported.",
     "worker_isolation_unavailable": "The isolated service is not ready. Download has not started.",
     "invalid_worker_result": "The download result was invalid; no file imported.",

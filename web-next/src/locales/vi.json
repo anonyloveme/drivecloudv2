@@ -379,6 +379,7 @@
     "worker_use_cookies": "Dùng cookie của tôi cho yêu cầu HTTPS này",
     "worker_cookie_requires_protected_file": "Cookie cũ chưa ở chế độ bảo vệ. Vui lòng tải lại tệp cookie nếu cần sử dụng.",
     "worker_cookie_https_required": "Chỉ dùng cookie với địa chỉ HTTPS.",
+    "unsupported_cookie_target": "Địa chỉ hoặc nhà cung cấp này chưa được hỗ trợ khi dùng cookie. Hãy bỏ chọn để tự thử lại không dùng cookie, hoặc nhờ quản trị viên cấu hình nhà cung cấp được phê duyệt.",
     "worker_request_denied": "Yêu cầu hoặc nguồn tải không được hỗ trợ.",
     "worker_isolation_unavailable": "Dịch vụ cách ly chưa sẵn sàng. Chưa bắt đầu tải.",
     "invalid_worker_result": "Kết quả dịch vụ tải không hợp lệ; không nhập tệp.",

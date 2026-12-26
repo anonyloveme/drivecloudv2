@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -37,12 +38,14 @@ var (
 	ErrUnavailable = errors.New("worker_isolation_unavailable")
 	ErrUnknown     = errors.New("worker_result_unknown")
 	ErrDenied      = errors.New("worker_request_denied")
-	ErrNotFound    = errors.New("worker_admission_missing")
-	ErrInvalid     = errors.New("invalid_worker_result")
-	idPattern      = regexp.MustCompile("^[a-f0-9]{32}$")
-	ownerPattern   = regexp.MustCompile("^[a-f0-9]{64}$")
-	formatPattern  = regexp.MustCompile("^[A-Za-z0-9_.-]{1,80}$")
-	digestPattern  = regexp.MustCompile("^[a-f0-9]{64}$")
+	// A definite broker denial; wraps ErrDenied so durable admission never retries it.
+	ErrUnsupportedCookieTarget = fmt.Errorf("unsupported_cookie_target: %w", ErrDenied)
+	ErrNotFound                = errors.New("worker_admission_missing")
+	ErrInvalid                 = errors.New("invalid_worker_result")
+	idPattern                  = regexp.MustCompile("^[a-f0-9]{32}$")
+	ownerPattern               = regexp.MustCompile("^[a-f0-9]{64}$")
+	formatPattern              = regexp.MustCompile("^[A-Za-z0-9_.-]{1,80}$")
+	digestPattern              = regexp.MustCompile("^[a-f0-9]{64}$")
 )
 
 type Capabilities struct {
@@ -299,6 +302,24 @@ func newUnixClient(socket, tokenFile, export string) (*Client, error) {
 		}}
 	return &Client{http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "http://worker.invalid", token: token, exportRoot: export, strict: true}, nil
 }
+
+// unsupportedCookieTarget accepts only the broker v5 canonical, bounded error
+// contract. It never decodes arbitrary error objects, forwards body text, or
+// classifies a different route/status/type as this specific denial.
+func unsupportedCookieTarget(resp *http.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusBadRequest || resp.Body == nil ||
+		resp.ContentLength > 256 || resp.Header.Get("Content-Encoding") != "" {
+		return false
+	}
+	contentTypes := resp.Header.Values("Content-Type")
+	if len(contentTypes) != 1 || contentTypes[0] != "application/json" {
+		return false
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 257))
+	return err == nil && len(payload) <= 256 &&
+		bytes.Equal(bytes.TrimSpace(payload), []byte(`{"error":"unsupported_cookie_target"}`))
+}
+
 func (c *Client) exchange(ctx context.Context, owner, method, route string, body any, out any, allowed ...int) error {
 	if c == nil || c.http == nil || !ownerPattern.MatchString(owner) {
 		return ErrUnavailable
@@ -509,6 +530,9 @@ func (c *Client) StageInput(ctx context.Context, owner, kind, target string, dat
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 201 {
+		if kind == "cookies" && unsupportedCookieTarget(resp) {
+			return result, ErrUnsupportedCookieTarget
+		}
 		if resp.StatusCode == 503 {
 			return result, ErrUnavailable
 		}
