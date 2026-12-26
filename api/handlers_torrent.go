@@ -1,148 +1,112 @@
 package api
 
 import (
-	"context"
-	"fmt"
+	"github.com/gin-gonic/gin"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
-	"time"
-
+	"telecloud/database"
+	"telecloud/remoteworker"
 	"telecloud/tgclient"
 	"telecloud/utils"
-
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
-// handleGetTorrentStatus reports whether torrent support is enabled.
 func (h *Handler) handleGetTorrentStatus(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"enabled": h.cfg.TorrentEnabled})
+	c.Header("Cache-Control", "private, no-store")
+	a, e := captureWorkerOwner(c)
+	cap := remoteworker.Capabilities{}
+	if e == nil {
+		cap, _ = h.workerCapabilities(c.Request.Context(), a)
+	}
+	c.JSON(200, gin.H{"enabled": cap.TorrentReady(), "torrent_upload": cap.TorrentReady() && cap.TorrentUpload, "review_required": h.workerJobs != nil && h.workerJobs.needsReview()})
 }
-
-// handlePostTorrentAdd starts a torrent download task.
-// Body (form): input=<magnet|.torrent-url>, path=<dest-path>
 func (h *Handler) handlePostTorrentAdd(c *gin.Context) {
-	if !h.cfg.TorrentEnabled {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "torrent_disabled"})
+	a, _, ok := requireWorker(c, h, remoteworker.Torrent)
+	if !ok {
 		return
 	}
-
 	input := c.PostForm("input")
-	if input == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "input_required"})
-		return
-	}
-
 	if !tgclient.IsValidTorrentInput(input) {
-		// A magnet URI without a well-formed btih hash (or a non-.torrent URL)
-		// would previously pass validation, create a task, then die inside
-		// aria2c with "Unrecognized URI or unsupported protocol" — the user
-		// only saw a spinner. Reject it up front instead.
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "torrent_invalid_input",
-			"message": "Cần magnet link có info-hash hợp lệ (xt=urn:btih:...) hoặc URL file .torrent",
-		})
+		c.JSON(400, gin.H{"error": "torrent_invalid_input"})
 		return
 	}
-
-	// SSRF check — only for HTTP .torrent URLs; magnet links have no IP to check.
-	if tgclient.IsValidURL(input) {
-		if utils.IsPrivateIP(input) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden_url"})
-			return
-		}
-
-		// Check if URL returns a torrent file
-		client := &http.Client{Timeout: 10 * time.Second}
-		resp, err := client.Head(input)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			// Try GET if HEAD fails
-			resp, err = client.Get(input)
-			if err != nil || resp.StatusCode != http.StatusOK {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "torrent_url_unreachable"})
-				return
-			}
-			resp.Body.Close()
-		}
-		contentType := resp.Header.Get("Content-Type")
-		if contentType != "application/x-bittorrent" && !utils.HasTorrentExtension(input) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "not_a_torrent_file"})
-			return
-		}
-	}
-
-	destPath := c.PostForm("path")
-	if destPath == "" {
-		destPath = "/"
-	}
-
-	username := c.GetString("username")
-	isAdmin := c.GetBool("is_admin")
-	dbPath := mapPath(destPath, username, isAdmin)
-
-	if isAdmin && isChildAccountPath(dbPath) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "admin_forbidden_child_path"})
+	// No application-side HEAD/GET to arbitrary torrent URL. The isolated broker
+	// validates actual network destinations and performs the only retrieval.
+	dbPath, e := validateDriveDestination(c.PostForm("path"), a.username, a.admin)
+	if e != nil {
+		sendDriveDestinationError(c, e)
 		return
 	}
-
-	taskID := c.PostForm("task_id")
-	if taskID == "" {
-		taskID = fmt.Sprintf("torrent_%d", time.Now().UnixNano())
+	dest, e := workerDest(database.RODB, dbPath, a)
+	if e != nil {
+		c.JSON(409, gin.H{"error": "worker_destination_changed"})
+		return
 	}
-
-	go tgclient.ProcessTorrentUpload(context.Background(), input, dbPath, taskID, h.cfg, username)
-
-	c.JSON(http.StatusOK, gin.H{"status": "started", "task_id": taskID})
+	id, j, e := h.workerJobs.reserve(a, remoteworker.Torrent)
+	if e != nil {
+		c.JSON(429, gin.H{"error": "worker_busy"})
+		return
+	}
+	h.startWorkerDownload(c, a, remoteworker.Request{Kind: remoteworker.Torrent, Target: input}, dest, id, j)
 }
 
-// handlePostTorrentUpload handles uploading a .torrent file.
+const maxTorrentInput int64 = 2 << 20
+
 func (h *Handler) handlePostTorrentUpload(c *gin.Context) {
-	if !h.cfg.TorrentEnabled {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "torrent_disabled"})
+	a, cap, ok := requireWorker(c, h, remoteworker.Torrent)
+	if !ok {
 		return
 	}
-
-	file, header, err := c.Request.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no_file_uploaded"})
+	if !cap.TorrentUpload {
+		c.JSON(503, gin.H{"error": "worker_torrent_file_unavailable"})
 		return
 	}
-	defer file.Close()
-
-	if !utils.HasTorrentExtension(header.Filename) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_file_extension"})
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxTorrentInput+65536)
+	f, header, e := c.Request.FormFile("file")
+	if c.Request.MultipartForm != nil {
+		defer c.Request.MultipartForm.RemoveAll()
+	}
+	if e != nil {
+		c.JSON(400, gin.H{"error": "no_file_uploaded"})
 		return
 	}
-
-	tempFile := filepath.Join(h.cfg.TempDir, "torrent_"+uuid.New().String()+".torrent")
-	out, err := os.Create(tempFile)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_save_torrent"})
+	defer f.Close()
+	if !utils.HasTorrentExtension(header.Filename) || header.Size < 1 || header.Size > maxTorrentInput {
+		c.JSON(400, gin.H{"error": "torrent_invalid_input"})
 		return
 	}
-	defer out.Close()
-
-	_, err = io.Copy(out, file)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed_to_save_torrent"})
+	dbPath, e := validateDriveDestination(c.PostForm("path"), a.username, a.admin)
+	if e != nil {
+		sendDriveDestinationError(c, e)
 		return
 	}
-
-	destPath := c.PostForm("path")
-	if destPath == "" {
-		destPath = "/"
+	dest, e := workerDest(database.RODB, dbPath, a)
+	if e != nil {
+		c.JSON(409, gin.H{"error": "worker_destination_changed"})
+		return
 	}
-	username := c.GetString("username")
-	isAdmin := c.GetBool("is_admin")
-	dbPath := mapPath(destPath, username, isAdmin)
-
-	taskID := fmt.Sprintf("torrent_file_%d", time.Now().UnixNano())
-	go func() {
-		defer os.Remove(tempFile)
-		tgclient.ProcessTorrentUpload(context.Background(), tempFile, dbPath, taskID, h.cfg, username)
+	id, j, e := h.workerJobs.reserve(a, remoteworker.Torrent)
+	if e != nil {
+		c.JSON(429, gin.H{"error": "worker_busy"})
+		return
+	}
+	admitted := false
+	defer func() {
+		if !admitted {
+			h.workerJobs.release(id, j)
+		}
 	}()
-
-	c.JSON(http.StatusOK, gin.H{"status": "started", "task_id": taskID})
+	data, e := io.ReadAll(io.LimitReader(f, maxTorrentInput+1))
+	if e != nil || int64(len(data)) != header.Size || int64(len(data)) > maxTorrentInput {
+		c.JSON(400, gin.H{"error": "torrent_invalid_input"})
+		return
+	}
+	// The uploaded metadata is only sent to typed private IPC; never saved to a
+	// browser-chosen pathname or executed by the application's own container.
+	input, e := h.worker.StageInput(c.Request.Context(), a.scope, "torrent", "", data)
+	if e != nil {
+		workerHTTPError(c, e)
+		return
+	}
+	admitted = true
+	h.startWorkerDownload(c, a, remoteworker.Request{Kind: remoteworker.Torrent, TorrentInputID: input.ID}, dest, id, j)
 }

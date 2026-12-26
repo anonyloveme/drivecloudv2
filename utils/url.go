@@ -50,8 +50,8 @@ func IsSocialMediaURL(rawURL string) bool {
 // cgnatNet is RFC 6598 carrier-grade NAT space (100.64.0.0/10). Go's
 // net.IP.IsPrivate only covers RFC1918 and RFC4193, so this range slipped
 // through. It matters here because Tailscale/ZeroTier hand out addresses from
-// 100.64.0.0/10, so an unblocked URL like http://100.95.223.70:8091/ would let
-// a remote-upload request reach the app itself or another tailnet host.
+// 100.64.0.0/10, so a remote-upload request may otherwise reach an internal
+// service or another tailnet host instead of the intended public destination.
 var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
 // IsUnsafeIP reports whether an IP is loopback, link-local, multicast,
@@ -59,19 +59,7 @@ var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32
 // dial-time check in SafeHTTPClient and the pre-flight check in IsPrivateIP
 // agree, and so callers that build their own dialer can defend against DNS
 // rebinding too.
-func IsUnsafeIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	return ip.IsLoopback() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified() ||
-		ip.IsPrivate() ||
-		cgnatNet.Contains(ip)
-}
+func IsUnsafeIP(ip net.IP) bool { return unsafeRemoteAddress(ip) }
 
 // SafeDialContext returns a DialContext function that re-resolves the host at
 // dial time and rejects any connection whose target IP is private/loopback.
@@ -83,6 +71,9 @@ func SafeDialContext(timeout time.Duration) func(ctx context.Context, network, a
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
+		}
+		if deniedRemoteHost(host) {
+			return nil, fmt.Errorf("ssrf: destination denied")
 		}
 		// If addr is already a literal IP, validate directly.
 		if ip := net.ParseIP(host); ip != nil {
@@ -96,12 +87,21 @@ func SafeDialContext(timeout time.Duration) func(ctx context.Context, network, a
 			return nil, err
 		}
 		for _, ip := range ips {
-			if IsUnsafeIP(ip.IP) {
+			if ip.Zone != "" || IsUnsafeIP(ip.IP) {
 				return nil, fmt.Errorf("ssrf: %s resolves to private IP %s", host, ip.IP)
 			}
 		}
-		// Pin to the first resolved IP so the kernel doesn't re-resolve.
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		// Pin to already checked addresses; never re-resolve in the kernel.
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("ssrf: no resolved address")
+		}
+		for _, ip := range ips {
+			conn, e := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if e == nil {
+				return conn, nil
+			}
+		}
+		return nil, fmt.Errorf("remote connection failed")
 	}
 }
 
@@ -126,9 +126,12 @@ func SafeHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")
 			}
-			if IsPrivateIP(req.URL.String()) {
-				return fmt.Errorf("ssrf: redirect to private URL %s blocked", req.URL)
+			if req.URL == nil || !ValidRemoteHTTPURL(req.URL.String()) || IsPrivateIP(req.URL.String()) {
+				return fmt.Errorf("ssrf: redirect blocked")
 			}
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			req.Header.Del("Referer")
 			return nil
 		},
 	}
@@ -138,6 +141,9 @@ func SafeHTTPClient(timeout time.Duration) *http.Client {
 // Note: this is best-effort — use SafeHTTPClient for the actual fetch so a
 // hostile DNS server can't bypass the check via rebinding.
 func IsPrivateIP(urlStr string) bool {
+	if !ValidRemoteHTTPURL(urlStr) {
+		return true
+	}
 	u, err := url.Parse(urlStr)
 	if err != nil {
 		return true

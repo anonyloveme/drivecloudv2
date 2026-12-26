@@ -66,6 +66,7 @@ export interface UploadTask {
   retrying: boolean
   terminalConfirmed: boolean
   googleImport?: GoogleImportProgress
+  remoteCancelRequested?: boolean
 }
 
 // ──────────────────────────────────────────────
@@ -455,7 +456,7 @@ async function uploadSingleFile(task: UploadTask): Promise<void> {
 /** Hủy 1 task */
 async function cancelTask(taskId: string): Promise<void> {
   const task = tasks.get(taskId)
-  if (!task || task.cancelPending || terminal(task.phase) || task.phase === 'unknown') return
+  if (!task || task.cancelPending || task.remoteCancelRequested || terminal(task.phase) || task.phase === 'unknown') return
 
   // A queued file that has never been sent is genuinely a local cancellation.
   if (!task.started) {
@@ -471,6 +472,7 @@ async function cancelTask(taskId: string): Promise<void> {
   const operation = (async () => {
     try {
       const response = await cancelUpload(taskId)
+      if (response.status === 'cancel_requested' && taskId.startsWith('rw_')) { task.remoteCancelRequested=true; return }
       if (response.status !== 'cancelled') throw new Error('Unconfirmed cancellation')
       if (task.phase !== 'done') {
         finishTask(task, 'cancelled')
@@ -496,7 +498,7 @@ async function cancelTask(taskId: string): Promise<void> {
 async function retryTask(taskId: string): Promise<void> {
   const task = tasks.get(taskId)
   if (!task || task.phase !== 'error' || task.cancelPending || task.syncIssue === 'owner_changed') return
-  if (task.googleImport) return // Google imports require a new explicit review/confirmation.
+  if (task.googleImport || task.taskId.startsWith('rw_')) return // Remote jobs require a new explicit review/confirmation.
   if (task.totalChunks === 0) {
     task.errorMessage = 'Please select the original file again to resume'
     return
@@ -549,6 +551,7 @@ function finishTask(task: UploadTask, state: TerminalStatus, fileId?: number, me
   if (task.phase === 'done' && state !== 'done') return
   // Do not schedule a fresh removal or invalidate repeatedly on terminal polls.
   if (task.phase === state) {
+    task.remoteCancelRequested = false
     task.terminalConfirmed = true
     if (state === 'done' && fileId && fileId > 0) task.fileId = fileId
     return
@@ -556,6 +559,7 @@ function finishTask(task: UploadTask, state: TerminalStatus, fileId?: number, me
   if (task.phase === 'cancelled' && state === 'error') return
 
   task.phase = state
+  task.remoteCancelRequested = false
   task.terminalConfirmed = true
   task.revision++
   task.retrying = false
@@ -565,6 +569,7 @@ function finishTask(task: UploadTask, state: TerminalStatus, fileId?: number, me
     task.phaseAProgress = 100
     task.phaseBProgress = 100
     if (fileId && fileId > 0) task.fileId = fileId
+    if (task.taskId.startsWith('rw_')) task.errorMessage = message === 'worker_done_cleanup_pending' ? message : ''
     task.doneAt = Date.now()
     queryClient.invalidateQueries({ queryKey: ['files'] })
   } else if (state === 'error') {
@@ -600,6 +605,7 @@ function mergeServerTask(task: UploadTask, status: Partial<TaskStatus> & { statu
   // final chunk response can be lost while Telegram processing has started.
   if (terminal(task.phase) && !(task.phase === 'error' && !task.terminalConfirmed && serverProcessing(status))) return
   task.started = true
+  if(task.taskId.startsWith('rw_') && status.message === 'worker_cancel_requested') task.remoteCancelRequested=true
   task.missingSnapshots = 0
   task.revision++
   if (status.filename && task.totalChunks === 0 && !task.googleImport) task.filename = status.filename
@@ -621,15 +627,16 @@ function mergeServerTask(task: UploadTask, status: Partial<TaskStatus> & { statu
   }
 }
 
-function rehydrateActive(taskId: string, status: TaskStatus, acceptFreshGoogleTerminal = false) {
+function rehydrateActive(taskId: string, status: TaskStatus, acceptFreshExternalTerminal = false) {
   const google = decodeGoogleImportProgress(status.google_import)
-  if (serverTerminal(status) && !(acceptFreshGoogleTerminal && google)) return
+  if (serverTerminal(status) && !(acceptFreshExternalTerminal && (google || /^rw_[a-f0-9-]{36}$/.test(taskId)))) return
   const processing = !!google || serverProcessing(status)
   tasks.set(taskId, {
     taskId,
     file: new File([], google ? googleImportTitle(google) : status.filename ?? 'unknown'),
     filename: google ? googleImportTitle(google) : status.filename ?? 'unknown',
     googleImport: google || undefined,
+    remoteCancelRequested: taskId.startsWith('rw_') && status.message === 'worker_cancel_requested',
     path: '/',
     overwrite: false,
     phase: processing ? 'processing' : 'uploading',
@@ -654,9 +661,17 @@ function rehydrateActive(taskId: string, status: TaskStatus, acceptFreshGoogleTe
   })
 }
 
+// Only an acknowledged server-generated ID can create this external row.
+function registerWorkerTask(taskId: string, label: 'Torrent' | 'Media download'): void {
+  if (!/^rw_[a-f0-9-]{36}$/.test(taskId) || tasks.has(taskId)) return
+  rehydrateActive(taskId, { status: 'downloading', percent: 0, progress: 0, total: 0, uploaded: 0, filename: label })
+  // Reconcile by the known ID even if its terminal WS event preceded admission response.
+  void rehydrate().then(() => rehydrate())
+}
+
 function handleTaskUpdate(update: TaskUpdate): void {
   let task = tasks.get(update.task_id)
-  if (!task && decodeGoogleImportProgress(update.google_import)) {
+  if (!task && (decodeGoogleImportProgress(update.google_import) || /^rw_[a-f0-9-]{36}$/.test(update.task_id))) {
     // This is a fresh owner-scoped WS event, unlike an historical snapshot.
     rehydrateActive(update.task_id, { ...update, total: 0, uploaded: 0 }, true)
     task = tasks.get(update.task_id)
@@ -668,7 +683,7 @@ function handleTaskUpdate(update: TaskUpdate): void {
 
 function dismissUnknown(taskId: string): void {
   const task = tasks.get(taskId)
-  if (task && !task.cancelPending && (task.phase === 'unknown' || (task.phase === 'error' && (task.syncIssue === 'owner_changed' || (!!task.googleImport && task.terminalConfirmed))))) tasks.delete(taskId)
+  if (task && !task.cancelPending && (task.phase === 'unknown' || (task.phase === 'error' && (task.syncIssue === 'owner_changed' || ((!!task.googleImport || task.taskId.startsWith('rw_')) && task.terminalConfirmed))))) tasks.delete(taskId)
 }
 
 /** Merge authoritative owner snapshots into existing tasks, not just new ones. */
@@ -740,6 +755,7 @@ export function useUploadQueue() {
     clearDone,
     dismissUnknown,
     handleTaskUpdate,
+    registerWorkerTask,
     rehydrate,
     getConflicts,
   }

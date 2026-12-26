@@ -2598,7 +2598,6 @@
                                             class="relative group aspect-video rounded-2xl overflow-hidden bg-slate-900 shadow-2xl border border-white/5">
                                             <template x-if="ytdlpInfo?.thumbnail">
                                                 <img :src="ytdlpInfo.thumbnail" referrerpolicy="no-referrer"
-                                                    @error="$el.src = '/api/proxy/image?url=' + encodeURIComponent(ytdlpInfo.thumbnail)"
                                                     class="w-full h-full object-cover">
                                             </template>
                                             <div

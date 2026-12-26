@@ -18,7 +18,7 @@ import YtdlpTab from '../components/YtdlpTab.vue'
 import TorrentTab from '../components/TorrentTab.vue'
 import GdriveTab from '../components/GdriveTab.vue'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const route = useRoute()
 const queue = useUploadQueue()
 const taskUpdates = inject<Ref<Map<string, TaskUpdate>>>('taskUpdates')!
@@ -40,23 +40,35 @@ const taskResult = ref<{ taskId: string; status: string } | null>(null)
 const cancelling = ref(false)
 
 function getTaskProgress(taskId: string): TaskUpdate | undefined {
-  const task = queue.taskList.value.find(item => item.taskId === taskId && item.googleImport)
+  const task = queue.taskList.value.find(item => item.taskId === taskId)
   if (task?.googleImport) {
     const percent = googleImportPercent(task.googleImport)
     return { task_id: taskId, status: task.phase, progress: percent, percent, filename: task.filename, message: task.errorMessage, google_import: task.googleImport }
   }
+  if (task && taskId.startsWith('rw_')) {
+    const percent = task.phase === 'done' ? 100 : task.phase === 'processing' ? task.phaseBProgress : task.phaseAProgress
+    const message = task.remoteCancelRequested ? 'worker_cancel_requested' : task.errorMessage || (task.phase === 'uploading' ? 'worker_fetching' : task.phase === 'processing' ? 'worker_importing' : task.phase === 'done' ? 'worker_done' : task.phase === 'cancelled' ? 'worker_cancelled' : 'worker_result_unknown')
+    return { task_id: taskId, status: task.phase, progress: percent, percent, message }
+  }
   return taskUpdates.value.get(taskId)
 }
+function taskMessage(taskId: string): string {
+  const msg=getTaskProgress(taskId)?.message ?? ''
+  return taskId.startsWith('rw_') ? (msg && te('remote.'+msg) ? t('remote.'+msg) : t('remote.worker_result_unknown')) : msg
+}
+const workerCancelPending = computed(() => !!taskResult.value && taskResult.value.taskId.startsWith('rw_') && !!queue.taskList.value.find(task => task.taskId === taskResult.value?.taskId)?.remoteCancelRequested)
 const googleDetail = computed(() => taskResult.value ? getTaskProgress(taskResult.value.taskId)?.google_import : undefined)
 
 function onTaskStarted(taskId: string) {
   taskResult.value = { taskId, status: 'started' }
+  if (taskId.startsWith('rw_')) queue.registerWorkerTask(taskId, activeTab.value === 'torrent' ? 'Torrent' : 'Media download')
   if (activeTab.value === 'gdrive') void queue.rehydrate()
 }
 
 /** Nhãn trạng thái hiển thị theo tiến trình thật của task. */
 function statusLabel(taskId: string): string {
   const s = getTaskProgress(taskId)?.status
+  if (taskId.startsWith('rw_') && getTaskProgress(taskId)?.message === 'worker_cancel_requested') return t('remote.worker_cancel_requested')
   if (s === 'done') return t('remote.task_done')
   if (s === 'error') return t('remote.task_error')
   if (s === 'cancelled') return t('remote.task_cancelled')
@@ -74,7 +86,8 @@ async function handleCancelTask() {
   if (!taskResult.value) return
   cancelling.value = true
   try {
-    await cancelUpload(taskResult.value.taskId)
+    if (taskResult.value.taskId.startsWith('rw_')) await queue.cancelTask(taskResult.value.taskId)
+    else await cancelUpload(taskResult.value.taskId)
     // Keep the task visible until cancellation is confirmed by the server.
   } catch {
     /* ignore */
@@ -171,15 +184,15 @@ async function handleCancelTask() {
           <button
             v-if="!isFinished(taskResult.taskId)"
             class="min-h-11 rounded-md px-2 py-1 text-xs font-medium text-red-500 hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-900/20"
-            :disabled="cancelling"
+            :disabled="cancelling || workerCancelPending"
             @click="handleCancelTask"
           >
-            {{ cancelling ? '...' : t('upload.cancel') }}
+            {{ cancelling || workerCancelPending ? t('upload.cancel_pending') : t('upload.cancel') }}
           </button>
         </div>
         <div v-if="getTaskProgress(taskResult.taskId)" class="mt-2">
           <div class="mb-1 flex justify-between gap-3 text-xs text-slate-500">
-            <span v-if="!googleDetail" class="truncate">{{ getTaskProgress(taskResult.taskId)?.message ?? '' }}</span>
+            <span v-if="!googleDetail" class="truncate">{{ taskMessage(taskResult.taskId) }}</span>
             <span v-else>Google Drive</span>
             <span class="shrink-0">{{ getTaskProgress(taskResult.taskId)?.percent ?? 0 }}%</span>
           </div>
@@ -204,7 +217,7 @@ async function handleCancelTask() {
           class="mt-2 flex items-center gap-1.5 text-xs text-green-600"
         >
           <CheckCircle2 :size="13" />
-          {{ getTaskProgress(taskResult.taskId)?.message || t('remote.task_done') }} —
+          {{ taskMessage(taskResult.taskId) || t('remote.task_done') }} —
           {{ t('remote.view_files_hint') }}
         </p>
         <p
@@ -212,7 +225,7 @@ async function handleCancelTask() {
           class="mt-2 flex items-start gap-1.5 text-xs text-red-600"
         >
           <AlertCircle :size="13" class="mt-0.5 shrink-0" />
-          <span>{{ getTaskProgress(taskResult.taskId)?.message || t('remote.task_error') }}</span>
+          <span>{{ taskMessage(taskResult.taskId) || t('remote.task_error') }}</span>
         </p>
         <button class="mt-2 min-h-11 rounded-md px-2 text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-300" @click="taskResult = null">
           <X :size="12" class="mr-1 inline" />{{ t('clear') }}

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"telecloud/config"
 	"telecloud/database"
 	"telecloud/migration"
+	"telecloud/stageguard"
 	"telecloud/tgclient"
 	"telecloud/utils"
 	"telecloud/ws"
@@ -107,6 +109,7 @@ func main() {
 	versionFlag := flag.Bool("version", false, "Show version information")
 	resetPassFlag := flag.Bool("resetpass", false, "Reset admin username and password")
 	preserveMigrationCleanup := flag.Bool("preserve-migration-cleanup", false, "Hold automatic cleanup and backup during migration acceptance")
+	stagedReadiness := flag.Bool("staged-readiness", false, "Start verified V2 clone with all HTTP and bot intake closed until root-only promotion")
 	flag.Parse()
 
 	if *versionFlag {
@@ -127,6 +130,20 @@ func main() {
 		fatalf("%v", err)
 	}
 	cfg.Version = version
+	if *stagedReadiness {
+		if *authFlag || *resetPassFlag {
+			fatalf("Staged readiness cannot authenticate or reset admin.")
+		}
+		if err = stageguard.ValidatePlatformAndControlDir(); err != nil {
+			fatalf("Staged readiness control preflight failed: %v", err)
+		}
+		if err = validateStagedConfig(cfg); err != nil {
+			fatalf("Staged readiness clone preflight failed: %v", err)
+		}
+		if err = tgclient.ConfigureStagedReadiness(); err != nil {
+			fatalf("Staged readiness initialization failed.")
+		}
+	}
 
 	// Before creating key/DB directories or invoking any schema writes, authenticate
 	// the existing key and encrypted SQLite records.
@@ -154,7 +171,7 @@ func main() {
 	}
 
 	cfg.LoadFromDB(database.GetSetting)
-	holdMigrationCleanup := *preserveMigrationCleanup
+	holdMigrationCleanup := *preserveMigrationCleanup || *stagedReadiness
 	if review, e := database.MigrationReviewStatus(); e != nil || review.Files > 0 || review.UploadTasks > 0 || review.Receipts > 0 {
 		holdMigrationCleanup = true
 	}
@@ -239,6 +256,9 @@ func main() {
 	}
 
 	tgErrCh := make(chan error, 1)
+	var stagedLogGroupReady atomic.Bool
+	var stagedControl *stageguard.ControlServer
+	var stagedGate *stageguard.Gate
 
 	startTG := func(newCfg *config.Config) {
 		if err := tgclient.InitClient(newCfg, *authFlag); err != nil {
@@ -248,9 +268,18 @@ func main() {
 		tgclient.InitUploader(newCfg)
 		go func() {
 			tgErrCh <- tgclient.Run(appCtx, newCfg, func(ctx context.Context) error {
-				if err := tgclient.VerifyLogGroup(ctx, newCfg); err != nil {
-					log.Printf("Warning: Log Group verification failed: %v", err)
+				var verifyErr error
+				if *stagedReadiness {
+					verifyErr = tgclient.VerifyStagedLogGroupReadOnly(ctx, newCfg)
+				} else {
+					verifyErr = tgclient.VerifyLogGroup(ctx, newCfg)
+				}
+				if verifyErr != nil {
+					log.Printf("Warning: Log Group verification failed: %v", verifyErr)
 					tgclient.SetSystemReady(false)
+					stagedLogGroupReady.Store(false)
+				} else if *stagedReadiness {
+					stagedLogGroupReady.Store(true)
 				}
 				tgclient.SetInitializationDone(true)
 				printStartupBox(newCfg)
@@ -261,9 +290,26 @@ func main() {
 		}()
 	}
 
-	router := api.SetupRouter(cfg, distFS, legacyFS, startTG, restartApp)
+	router, workerLife := api.SetupRouterWithWorkerLifecycle(cfg, distFS, legacyFS, startTG, restartApp, api.WorkerLifecycleOptions{Defer: *stagedReadiness})
 
 	adminUser := database.GetSetting("admin_username")
+	var handler http.Handler = router
+	if *stagedReadiness {
+		if adminUser == "" || cfg.APIID == 0 || cfg.APIHash == "" || cfg.LogGroupID == "" {
+			fatalf("Staged readiness requires existing configured admin and Telegram session; Setup Mode forbidden.")
+		}
+		gate, e := makeStagedGate(cfg, distFS, &stagedLogGroupReady, workerLife.Parked, workerLife.Activate)
+		if e != nil {
+			fatalf("Staged readiness gate failed.")
+		}
+		stagedGate = gate
+		handler = gate.WrapHTTP(router)
+		stagedControl, e = stageguard.StartControl(appCtx, gate)
+		if e != nil {
+			fatalf("Staged readiness private control failed: %v", e)
+		}
+		log.Println("Staged readiness active: all public HTTP and bot intake closed; waiting for private root promotion.")
+	}
 
 	listenAddr := cfg.ListenAddr
 	if listenAddr == "" {
@@ -272,7 +318,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:    listenAddr + ":" + cfg.Port,
-		Handler: router,
+		Handler: handler,
 	}
 	if cfg.APIID == 0 || cfg.APIHash == "" || adminUser == "" {
 		setupHost := listenAddr
@@ -339,6 +385,24 @@ Loop:
 	}
 
 	// Step 2: Cancel app context → signals Telegram client goroutine to exit
+	if stagedControl != nil {
+		stagedControl.Close()
+		if stagedGate == nil || !stagedGate.IsPromoted() {
+			cancelApp()
+		}
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if e := stagedControl.Wait(waitCtx); e != nil {
+			log.Println("Staged promotion/control still pending; manual recovery required.")
+			waitCancel()
+			os.Exit(2)
+		}
+		waitCancel()
+	}
+	if workerLife.Drain != nil {
+		workerCtx, cancelWorkers := context.WithTimeout(context.Background(), 30*time.Second)
+		workerLife.Drain(workerCtx)
+		cancelWorkers()
+	}
 	cancelApp()
 	tgclient.StopClient()
 
@@ -350,6 +414,16 @@ Loop:
 		log.Println("Telegram client did not stop in time; forcing exit.")
 	}
 
+	if *stagedReadiness {
+		tgclient.DiscardUnpromotedStagedMain()
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if e := tgclient.WaitStagedBotClients(waitCtx); e != nil {
+			log.Println("Staged bot shutdown pending; manual recovery required.")
+			waitCancel()
+			os.Exit(2)
+		}
+		waitCancel()
+	}
 	// Step 4: Close database connection safely
 	if err := database.CloseDB(); err != nil {
 		log.Printf("Error closing database: %v", err)

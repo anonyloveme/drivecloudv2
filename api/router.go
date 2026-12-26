@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -33,7 +34,22 @@ func serveIndex(c *gin.Context) {
 	c.Data(http.StatusOK, "text/html; charset=utf-8", indexHTML)
 }
 
-func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(cfg *config.Config), restartApp func()) *gin.Engine {
+type WorkerLifecycleOptions struct{ Defer bool }
+type WorkerLifecycle struct {
+	Activate func(context.Context) error
+	Drain    func(context.Context)
+	Parked   func() bool
+}
+
+// Compatibility wrapper preserves existing ordinary callers.
+func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(cfg *config.Config), restartApp func(), workerDrain ...*func(context.Context)) *gin.Engine {
+	r, lifecycle := SetupRouterWithWorkerLifecycle(cfg, distFS, legacyFS, startTG, restartApp, WorkerLifecycleOptions{})
+	if len(workerDrain) > 0 && workerDrain[0] != nil {
+		*workerDrain[0] = lifecycle.Drain
+	}
+	return r
+}
+func SetupRouterWithWorkerLifecycle(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(cfg *config.Config), restartApp func(), opts WorkerLifecycleOptions) (*gin.Engine, WorkerLifecycle) {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(redactedRequestLogger(), redactedRecovery())
@@ -50,7 +66,8 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 	}
 	r.SetHTMLTemplate(tmpl)
 
-	h := NewHandler(cfg, distFS, startTG, restartApp)
+	h := NewHandlerWithWorkerMode(cfg, distFS, startTG, restartApp, opts.Defer)
+	lifecycle := WorkerLifecycle{Activate: h.ActivateIsolatedWorker, Drain: h.DrainIsolatedWorker, Parked: h.IsolatedWorkerParked}
 
 	r.Use(securityHeadersMiddleware())
 	r.Use(gzipMiddleware())
@@ -413,7 +430,7 @@ func SetupRouter(cfg *config.Config, distFS fs.FS, legacyFS fs.FS, startTG func(
 		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "not found"})
 	})
 
-	return r
+	return r, lifecycle
 }
 
 type PasteRequest struct {

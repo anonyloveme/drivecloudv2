@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"mime"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,63 +70,20 @@ var (
 
 func getRemoteHTTPClient() *http.Client {
 	remoteHTTPClientOnce.Do(func() {
-		defaultDialer := &net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
-
-		fallbackResolver := &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-				return defaultDialer.DialContext(ctx, "udp", "1.1.1.1:53")
-			},
-		}
-		fallbackDialer := &net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-			Resolver:  fallbackResolver,
-		}
-
-		ssrfGuardedDial := func(d *net.Dialer, resolver *net.Resolver) func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				if ip := net.ParseIP(host); ip != nil {
-					if utils.IsUnsafeIP(ip) {
-						return nil, fmt.Errorf("ssrf: refusing private IP %s", ip)
-					}
-					return d.DialContext(ctx, network, addr)
-				}
-				r := net.DefaultResolver
-				if resolver != nil {
-					r = resolver
-				}
-				ips, err := r.LookupIPAddr(ctx, host)
-				if err != nil {
-					return nil, err
-				}
-				for _, ip := range ips {
-					if utils.IsUnsafeIP(ip.IP) {
-						return nil, fmt.Errorf("ssrf: %s resolves to %s", host, ip.IP)
-					}
-				}
-				return d.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-			}
-		}
-
 		remoteHTTPClient = &http.Client{
-			Timeout: 0,
+			Timeout: 48 * time.Hour,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 || req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.User != nil || req.URL.Host == "" || req.URL.Opaque != "" || !utils.ValidRemoteHTTPURL(req.URL.String()) || utils.IsPrivateIP(req.URL.String()) {
+					return fmt.Errorf("remote redirect denied")
+				}
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+				req.Header.Del("Referer")
+				return nil
+			},
 			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					conn, err := ssrfGuardedDial(defaultDialer, nil)(ctx, network, addr)
-					if err != nil {
-						return ssrfGuardedDial(fallbackDialer, fallbackResolver)(ctx, network, addr)
-					}
-					return conn, nil
-				},
+				Proxy:                 nil,
+				DialContext:           utils.SafeDialContext(15 * time.Second),
 				ForceAttemptHTTP2:     true,
 				MaxIdleConns:          100,
 				MaxIdleConnsPerHost:   10,
@@ -226,7 +182,9 @@ func UpdateTaskWithFileID(taskID string, status string, percent int, msg string,
 		isTerminal := status == "done" || status == "error" || status == "cancelled"
 		if isTerminal || time.Since(s.lastBroadcast) > 500*time.Millisecond {
 			s.lastBroadcast = time.Now()
-			ws.BroadcastTaskUpdate(s.Owner, taskID, s.Status, s.Percent, s.Message, s.Filename, s.Size, s.UploadedBytes, s.Speed, s.ETA, s.GoogleImport)
+			if !strings.HasPrefix(taskID, "rw_") {
+				ws.BroadcastTaskUpdate(s.Owner, taskID, s.Status, s.Percent, s.Message, s.Filename, s.Size, s.UploadedBytes, s.Speed, s.ETA, s.GoogleImport)
+			}
 		}
 	}
 
@@ -397,7 +355,9 @@ func UpdateTaskWithFile(taskID string, status string, percent int, msg string, f
 	isTerminal := status == "done" || status == "error" || status == "cancelled"
 	if isTerminal || time.Since(existing.lastBroadcast) > 500*time.Millisecond {
 		existing.lastBroadcast = time.Now()
-		ws.BroadcastTaskUpdate(finalOwner, taskID, status, percent, msg, existing.Filename, fs, fu, speed, eta, existing.GoogleImport)
+		if !strings.HasPrefix(taskID, "rw_") {
+			ws.BroadcastTaskUpdate(finalOwner, taskID, status, percent, msg, existing.Filename, fs, fu, speed, eta, existing.GoogleImport)
+		}
 	}
 
 	// Auto-cleanup: remove task from memory once terminal.
@@ -609,8 +569,6 @@ func uploadPartsCore(
 					uploadErr = parallelCtx.Err()
 					break
 				}
-				currentApi := GetAPI()
-
 				if attempt > 1 {
 					select {
 					case <-parallelCtx.Done():
@@ -625,6 +583,11 @@ func uploadPartsCore(
 					}
 				}
 
+				if err := checkUploadGuard(parallelCtx); err != nil {
+					uploadErr = err
+					break
+				}
+				currentApi := GetAPI()
 				freshUp := uploader.NewUploader(currentApi).
 					WithPartSize(uploader.MaximumPartSize).
 					WithThreads(adaptiveThreads(partSize, cfg))
@@ -839,7 +802,7 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 		filename = filename[:idx]
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 48*time.Hour)
 	TaskMutex.Lock()
 	TaskCancels[taskID] = cancel
 	TaskMutex.Unlock()
@@ -852,7 +815,7 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 	}()
 
 	// SSRF Protection (Check before waiting in queue)
-	if utils.IsPrivateIP(url) {
+	if !utils.ValidRemoteHTTPURL(url) || utils.IsPrivateIP(url) {
 		UpdateTaskWithFile(taskID, "error", 0, "err_forbidden_url", filename, owner, 0, 0)
 		return
 	}
@@ -875,7 +838,7 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 	client := getRemoteHTTPClient()
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		UpdateTaskWithFile(taskID, "error", 0, "request_creation_failed: "+err.Error(), "", owner, 0, 0)
+		UpdateTaskWithFile(taskID, "error", 0, "request_creation_failed", "", owner, 0, 0)
 		return
 	}
 
@@ -884,7 +847,7 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 
 	resp, err := client.Do(req)
 	if err != nil {
-		UpdateTaskWithFile(taskID, "error", 0, "connection_failed: "+err.Error(), "", owner, 0, 0)
+		UpdateTaskWithFile(taskID, "error", 0, "connection_failed", "", owner, 0, 0)
 		return
 	}
 	defer resp.Body.Close()
@@ -1227,12 +1190,27 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 	// Wait for a slot in the upload queue
 	select {
 	case uploadSemaphore <- struct{}{}:
-		staggerUpload(ctx)
 		defer func() { <-uploadSemaphore }()
+		staggerUpload(ctx)
 	case <-ctx.Done():
 		return 0, "", fmt.Errorf("upload cancelled while waiting for queue")
 	}
 
+	if err := verifyUploadGuard(ctx, guard); err != nil {
+		return 0, "", err
+	}
+	if cfg == nil || cfg.MaxPartSize <= 0 {
+		return 0, "", fmt.Errorf("invalid upload configuration")
+	}
+	f, fileInfo, err := openUploadDescriptor(filePath, guard != nil)
+	if err != nil {
+		return 0, "", err
+	}
+	defer f.Close()
+	fileSize := fileInfo.Size()
+	if err := verifyWorkerDescriptor(ctx, f, fileInfo); err != nil {
+		return 0, "", err
+	}
 	uploadScope := currentOverwriteScope(cfg)
 	// Handle overwriting: identify old record to be replaced later
 	var existingID int
@@ -1240,30 +1218,28 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		database.RODB.QueryRow("SELECT id FROM files WHERE path = ? AND filename = ? AND is_folder = 0 AND owner = ? AND deleted_at IS NULL AND COALESCE(message_id,0)>0", path, filename, owner).Scan(&existingID)
 	}
 
-	// Serialize filename uniqueness check + DB insert to prevent TOCTOU races.
-	unlockInsert := database.AcquireFileInsertLock(owner, path)
-	// Keep the original row and reserve a separate provisional name.
-	uniqueFilename := database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-
-	fileInfo, _ := os.Stat(filePath)
-	var fileSize int64
-	if fileInfo != nil {
-		fileSize = fileInfo.Size()
-	}
-
+	var uniqueFilename string
 	var dbErr error
-	for i := 0; i < 5; i++ {
-		fileID, dbErr = database.InsertAndGetID(database.DB,
-			"INSERT INTO files (filename, path, size, mime_type, is_folder, owner) VALUES (?, ?, ?, ?, 0, ?)",
-			uniqueFilename, path, fileSize, mimeType, owner,
-		)
-		if dbErr == nil {
-			break
+	if guard != nil {
+		if overwrite {
+			return 0, "", fmt.Errorf("guarded overwrite forbidden")
 		}
+		fileID, uniqueFilename, dbErr = reserveGuardedUpload(ctx, guard, filename, path, mimeType, owner, fileSize)
+	} else {
+		unlockInsert := database.AcquireFileInsertLock(owner, path)
 		uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
-		time.Sleep(100 * time.Millisecond)
+		for i := 0; i < 5; i++ {
+			fileID, dbErr = database.InsertAndGetID(database.DB,
+				"INSERT INTO files (filename, path, size, mime_type, is_folder, owner) VALUES (?, ?, ?, ?, 0, ?)",
+				uniqueFilename, path, fileSize, mimeType, owner)
+			if dbErr == nil {
+				break
+			}
+			uniqueFilename = database.GetUniqueFilename(database.RODB, path, filename, false, 0, owner)
+			time.Sleep(100 * time.Millisecond)
+		}
+		unlockInsert()
 	}
-	unlockInsert()
 	if dbErr != nil {
 		return 0, "", fmt.Errorf("db insert: %w", dbErr)
 	}
@@ -1284,12 +1260,6 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		numParts = 1
 	}
 
-	f, err := os.Open(filePath)
-	if err != nil {
-		return 0, "", err
-	}
-	defer f.Close()
-
 	var progressTracker *parallelProgressTracker
 	if taskID != "" {
 		progressTracker = &parallelProgressTracker{
@@ -1300,7 +1270,16 @@ func processCompleteUploadSync(ctx context.Context, filePath, filename, path, mi
 		}
 	}
 
-	parts, uploadFailed := sendParts(ctx, f, fileSize, uniqueFilename, numParts, cfg, progressTracker)
+	if err := verifyUploadGuard(ctx, guard); err != nil {
+		return 0, "", err
+	}
+	if guard != nil {
+		st, statErr := f.Stat()
+		if statErr != nil || !guardedSourceRegular(st) || st.Size() != fileSize || !st.ModTime().Equal(fileInfo.ModTime()) {
+			return 0, "", fmt.Errorf("guarded upload source changed")
+		}
+	}
+	parts, uploadFailed := sendParts(withUploadGuard(ctx, guard), f, fileSize, uniqueFilename, numParts, cfg, progressTracker)
 
 	for _, p := range parts {
 		if p.msgID > 0 {
@@ -1455,6 +1434,9 @@ func GetTasksForOwner(username string, known map[string]struct{}) map[string]*Up
 }
 
 func uploadFilePart(ctx context.Context, api *tg.Client, up *uploader.Uploader, r io.Reader, filename, caption string, cfg *config.Config, size int64) (int, error) {
+	if err := checkUploadGuard(ctx); err != nil {
+		return 0, err
+	}
 	u := uploader.NewUpload(filename, r, size)
 	file, err := up.Upload(ctx, u)
 	if err != nil {
@@ -1464,6 +1446,9 @@ func uploadFilePart(ctx context.Context, api *tg.Client, up *uploader.Uploader, 
 		return 0, err
 	}
 
+	if err := checkUploadGuard(ctx); err != nil {
+		return 0, err
+	}
 	sender := message.NewSender(api)
 	peer, err := resolveLogGroup(ctx, api, cfg.LogGroupID)
 	if err != nil {
@@ -1481,6 +1466,9 @@ func uploadFilePart(ctx context.Context, api *tg.Client, up *uploader.Uploader, 
 		Filename(filename).
 		MIME("application/octet-stream")
 
+	if err := checkUploadGuard(ctx); err != nil {
+		return 0, err
+	}
 	res, err := sender.To(peer).Media(ctx, docBuilder)
 	if err != nil {
 		if secs, ok := ParseFloodWait(err); ok {
@@ -1512,6 +1500,11 @@ func uploadFilePart(ctx context.Context, api *tg.Client, up *uploader.Uploader, 
 }
 
 func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg *config.Config, overwrite bool, owner string) (int64, string, error) {
+	if !utils.ValidRemoteHTTPURL(url) || utils.IsPrivateIP(url) {
+		return 0, "", fmt.Errorf("remote destination denied")
+	}
+	ctx, boundCancel := context.WithTimeout(ctx, 48*time.Hour)
+	defer boundCancel()
 	if taskID != "" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
@@ -1550,7 +1543,7 @@ func ProcessRemoteUploadSync(ctx context.Context, url, path, taskID string, cfg 
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", fmt.Errorf("remote connection failed")
 	}
 	defer resp.Body.Close()
 

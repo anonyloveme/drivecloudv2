@@ -42,22 +42,23 @@ export interface YTDLPFormat {
 }
 
 export interface YTDLPInfo {
+  info_job_id: string
   id: string
   title: string
-  description: string
-  thumbnail: string
-  uploader: string
-  duration: number
-  upload_date: string
-  ext: string
+  description?: string
+  thumbnail?: string
+  uploader?: string
+  duration?: number
+  upload_date?: string
+  ext?: string
   formats: YTDLPFormat[]
 }
 
-export function ytdlpStatus(): Promise<{ enabled: boolean }> {
+export function ytdlpStatus(): Promise<{ enabled: boolean; cookies_enabled: boolean; review_required?: boolean }> {
   return api.get('/api/ytdlp/status')
 }
 
-export function ytdlpCookiesStatus(): Promise<{ has_cookie: boolean }> {
+export function ytdlpCookiesStatus(): Promise<{ has_cookie: boolean; protected: boolean; cookies_enabled: boolean }> {
   return api.get('/api/ytdlp/cookies/status')
 }
 
@@ -71,8 +72,8 @@ export function ytdlpDeleteCookies(): Promise<{ status: string }> {
   return api.del('/api/ytdlp/cookies')
 }
 
-export function ytdlpFormats(url: string): Promise<YTDLPInfo> {
-  return api.postForm('/api/ytdlp/formats', { url })
+export function ytdlpFormats(url: string, useCookies = false): Promise<YTDLPInfo> {
+  return api.postForm('/api/ytdlp/formats', { url, use_cookies: String(useCookies) })
 }
 
 export function ytdlpDownload(
@@ -80,10 +81,14 @@ export function ytdlpDownload(
   formatId: string,
   downloadType: string,
   path: string,
+  infoJobId: string,
+  useCookies = false,
 ): Promise<{ status: string; task_id: string }> {
   return api.postForm('/api/ytdlp/download', {
     url,
     format_id: formatId,
+    info_job_id: infoJobId,
+    use_cookies: String(useCookies),
     download_type: downloadType,
     path,
   })
@@ -91,7 +96,7 @@ export function ytdlpDownload(
 
 // ── Torrent ──
 
-export function torrentStatus(): Promise<{ enabled: boolean }> {
+export function torrentStatus(): Promise<{ enabled: boolean; torrent_upload: boolean; review_required?: boolean }> {
   return api.get('/api/torrent/status')
 }
 

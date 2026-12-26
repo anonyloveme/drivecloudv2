@@ -180,7 +180,7 @@ func MarkBotCooldown(api *tg.Client, seconds int) {
 		if BotPool[i].Client.API() == api {
 			if BotPool[i].CooldownUntil.Before(cooldownTime) {
 				BotPool[i].CooldownUntil = cooldownTime
-				log.Printf("[BotPool] Bot #%d (%s) is rate-limited. Cooling down for %d seconds...", i+1, BotPool[i].Token[:8]+"...", seconds)
+				log.Printf("[BotPool] Bot #%d is rate-limited. Cooling down for %d seconds...", i+1, seconds)
 			}
 			break
 		}
@@ -341,10 +341,16 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 
 	BotPool = nil // Clear existing bot pool
 
+	var mainSession session.Storage = &DBSessionStorage{SessionID: "main"}
+	if stageMode.Load() && !stagePromoteStarted.Load() {
+		staged, e := newExistingStagedMainSession()
+		if e != nil {
+			return e
+		}
+		mainSession = staged
+	}
 	options := telegram.Options{
-		SessionStorage: &DBSessionStorage{
-			SessionID: "main",
-		},
+		SessionStorage: mainSession,
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "Drive Server",
 			SystemVersion: "Linux",
@@ -356,12 +362,12 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 	if cfg.ProxyURL != "" {
 		u, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
-			return fmt.Errorf("invalid PROXY_URL: %v", err)
+			return fmt.Errorf("invalid PROXY_URL")
 		}
 
 		dialer, err := proxy.FromURL(u, proxy.Direct)
 		if err != nil {
-			return fmt.Errorf("failed to create proxy dialer: %v", err)
+			return fmt.Errorf("failed to create proxy dialer")
 		}
 
 		options.Resolver = dcs.Plain(dcs.PlainOptions{
@@ -372,7 +378,7 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 				return dialer.Dial(network, addr)
 			},
 		})
-		log.Printf("Using proxy: %s", cfg.ProxyURL)
+		log.Println("Using configured proxy.")
 	}
 
 	// Userbot mode
@@ -391,6 +397,13 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 		}
 		botOptions := options
 		botOptions.SessionStorage = &DBSessionStorage{SessionID: token}
+		if stageMode.Load() && !stagePromoteStarted.Load() {
+			buffered, e := newExistingStagedBotSession(token)
+			if e != nil {
+				return e
+			}
+			botOptions.SessionStorage = buffered
+		}
 		botDispatcher := tg.NewUpdateDispatcher()
 		registerBotUpdateHandlers(&botDispatcher, token)
 		botOptions.UpdateHandler = botDispatcher
@@ -416,6 +429,7 @@ func InitClient(cfg *config.Config, runAuthFlow bool) error {
 		os.Exit(0)
 	}
 
+	markStagedInitializationDone()
 	return nil
 }
 
@@ -591,7 +605,7 @@ func VerifyLogGroup(ctx context.Context, cfg *config.Config) error {
 
 			// Try to send a message
 			botSender := message.NewSender(api)
-			_, err = botSender.To(botPeer).Text(ctx, fmt.Sprintf("🤖 Bot #%d (%s) is online and reporting for duty!", i+1, bot.Token[:8]+"..."))
+			_, err = botSender.To(botPeer).Text(ctx, botStartupMessage(i+1))
 			if err != nil {
 				log.Printf("Warning: Bot #%d: connectivity check failed: %v. Removing from pool.", i+1, err)
 				continue
@@ -695,12 +709,12 @@ func VerifyBotToken(ctx context.Context, cfg *config.Config, token string) error
 	if cfg.ProxyURL != "" {
 		u, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
-			return fmt.Errorf("invalid PROXY_URL: %v", err)
+			return fmt.Errorf("invalid PROXY_URL")
 		}
 
 		dialer, err := proxy.FromURL(u, proxy.Direct)
 		if err != nil {
-			return fmt.Errorf("failed to create proxy dialer: %v", err)
+			return fmt.Errorf("failed to create proxy dialer")
 		}
 
 		options.Resolver = dcs.Plain(dcs.PlainOptions{
@@ -734,7 +748,7 @@ func VerifyBotToken(ctx context.Context, cfg *config.Config, token string) error
 		}
 
 		sender := message.NewSender(api)
-		_, err = sender.To(peer).Text(ctx, fmt.Sprintf("🤖 Bot (%s) setup verification: OK", token[:8]+"..."))
+		_, err = sender.To(peer).Text(ctx, botSetupMessage())
 		if err != nil {
 			loginErr = err
 			return err
@@ -1235,3 +1249,8 @@ func handleBotNewMessage(ctx context.Context, e tg.Entities, msgClass tg.Message
 	log.Printf("[BotPool] Successfully received, forwarded, and recorded file %s (%d bytes) in %s belonging to %s as message %d", uniqueFilename, docSize, folderPath, ownerUsername, newMessageID)
 	return nil
 }
+
+func botStartupMessage(index int) string {
+	return fmt.Sprintf("Bot #%d is online and reporting for duty!", index)
+}
+func botSetupMessage() string { return "Bot setup verification: OK" }

@@ -17,7 +17,7 @@ const emit = defineEmits<{
   dismiss: []
 }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -41,7 +41,10 @@ function formatEta(seconds: number): string {
 }
 
 function phaseLabel(task: UploadTask): string {
+  if (task.remoteCancelRequested) return t('remote.worker_cancel_requested')
   if (task.cancelPending) return t('upload.cancel_pending')
+  if (task.taskId.startsWith('rw_') && task.phase === 'uploading') return t('remote.worker_fetching')
+  if (task.taskId.startsWith('rw_') && task.phase === 'processing') return t('remote.worker_importing')
   switch (task.phase) {
     case 'queued':
       return t('upload.phase_queued')
@@ -93,7 +96,7 @@ function activeProgress(task: UploadTask): number {
     <div class="min-w-0 flex-1">
       <!-- Filename -->
       <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ task.filename }}
+        {{ task.taskId.startsWith('rw_') ? t(task.filename === 'Torrent' ? 'remote.worker_torrent_label' : 'remote.worker_media_label') : task.filename }}
       </p>
       <!-- Khi kéo cả thư mục: cho biết tệp đang đi vào thư mục nào -->
       <p
@@ -134,7 +137,7 @@ function activeProgress(task: UploadTask): number {
 
       <!-- Speed + ETA (chỉ hiện khi đang upload) -->
       <p
-        v-if="!task.googleImport && (task.phase === 'uploading' || task.phase === 'processing')"
+        v-if="!task.googleImport && (task.phase === 'uploading' || task.phase === 'processing') && !task.taskId.startsWith('rw_')"
         class="mt-0.5 text-xs text-slate-400"
       >
         {{ formatSpeed(task.speed) }} · ETA {{ formatEta(task.eta) }}
@@ -151,9 +154,10 @@ function activeProgress(task: UploadTask): number {
       <p v-if="task.syncIssue === 'owner_changed'" role="alert" class="mt-1 break-words text-xs font-medium text-red-700 dark:text-red-300">
         {{ t('upload.owner_changed') }}
       </p>
+      <p v-if="task.taskId.startsWith('rw_') && task.phase === 'done' && task.errorMessage === 'worker_done_cleanup_pending'" role="status" class="mt-1 break-words text-xs text-amber-700 dark:text-amber-300">{{ t('remote.worker_done_cleanup_pending') }}</p>
       <!-- Error message -->
       <p v-if="task.phase === 'error' && task.errorMessage" class="mt-0.5 break-words text-xs text-red-700 dark:text-red-300">
-        {{ task.errorMessage }}
+        {{ task.taskId.startsWith('rw_') ? (te('remote.' + task.errorMessage) ? t('remote.' + task.errorMessage) : t('remote.worker_failed')) : task.errorMessage }}
       </p>
     </div>
 
@@ -165,13 +169,13 @@ function activeProgress(task: UploadTask): number {
         class="grid size-11 place-items-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-red-700 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-red-300"
         :title="t('upload.cancel')"
         :aria-label="t('upload.cancel')"
-        :disabled="task.cancelPending"
+        :disabled="task.cancelPending || task.remoteCancelRequested"
         @click="emit('cancel')"
       >
         <X :size="16" />
       </button>
       <button
-        v-if="task.phase === 'unknown' || (task.phase === 'error' && (task.syncIssue === 'owner_changed' || !!task.googleImport))"
+        v-if="task.phase === 'unknown' || (task.phase === 'error' && (task.syncIssue === 'owner_changed' || !!task.googleImport || task.taskId.startsWith('rw_')))"
         type="button"
         class="grid size-11 place-items-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
         :title="t('upload.dismiss_status')"
@@ -181,12 +185,12 @@ function activeProgress(task: UploadTask): number {
         <X :size="16" />
       </button>
       <button
-        v-if="task.phase === 'error' && task.syncIssue !== 'owner_changed' && !task.googleImport"
+        v-if="task.phase === 'error' && task.syncIssue !== 'owner_changed' && !task.googleImport && !task.taskId.startsWith('rw_')"
         type="button"
         class="grid size-11 place-items-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-primary-700 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-primary-200"
         :title="t('upload.retry')"
         :aria-label="t('upload.retry')"
-        :disabled="task.cancelPending"
+        :disabled="task.cancelPending || task.remoteCancelRequested"
         @click="emit('retry')"
       >
         <RotateCcw :size="16" />

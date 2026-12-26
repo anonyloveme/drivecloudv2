@@ -364,7 +364,7 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 	}
 
 	taskID := c.PostForm("task_id")
-	if !validUploadTaskID(taskID) {
+	if !validUploadTaskID(taskID) || remoteWorkerID(taskID) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
 		return
 	}
@@ -640,7 +640,7 @@ func (h *Handler) handlePostRemoteUpload(c *gin.Context) {
 	}
 
 	u, err := url.ParseRequestURI(remoteURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !utils.ValidRemoteHTTPURL(remoteURL) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_url"})
 		return
 	}
@@ -673,6 +673,10 @@ func (h *Handler) handlePostRemoteUpload(c *gin.Context) {
 	if taskID == "" {
 		taskID = uuid.New().String()
 	}
+	if !validUploadTaskID(taskID) || remoteWorkerID(taskID) {
+		c.JSON(400, gin.H{"error": "invalid_task_id"})
+		return
+	}
 	go tgclient.ProcessRemoteUpload(context.Background(), remoteURL, dbPath, taskID, h.cfg, overwrite, username)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -688,7 +692,7 @@ func (h *Handler) handlePostRemoteUploadCheck(c *gin.Context) {
 		return
 	}
 
-	if utils.IsPrivateIP(remoteURL) {
+	if !utils.ValidRemoteHTTPURL(remoteURL) || utils.IsPrivateIP(remoteURL) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden_url"})
 		return
 	}
@@ -771,15 +775,25 @@ func (h *Handler) handleGetTasks(c *gin.Context) {
 			known[id] = struct{}{}
 		}
 	}
+	snapshot := tgclient.GetTasksForOwner(username, known)
+	for id := range snapshot {
+		if remoteWorkerID(id) && !h.ownsWorkerTask(c, id) {
+			delete(snapshot, id)
+		}
+	}
 	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"tasks": tgclient.GetTasksForOwner(username, known),
+		"tasks": snapshot,
 	})
 }
 
 func (h *Handler) handleCancelUpload(c *gin.Context) {
 	taskID := c.PostForm("task_id")
 	username := c.GetString("username")
+	if remoteWorkerID(taskID) {
+		h.cancelIsolatedWorker(c, taskID)
+		return
+	}
 	if !validUploadTaskID(taskID) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_task_id"})
 		return
@@ -1399,6 +1413,10 @@ func (h *Handler) handleDownloadFile(c *gin.Context) {
 
 func (h *Handler) handleGetProgress(c *gin.Context) {
 	taskID := c.Param("task_id")
+	if remoteWorkerID(taskID) && !h.ownsWorkerTask(c, taskID) {
+		c.JSON(404, gin.H{"error": "not_found"})
+		return
+	}
 	username := c.GetString("username")
 
 	task := tgclient.GetTask(taskID)
@@ -1664,7 +1682,7 @@ func (h *Handler) handlePublicRemoteUploadAPI(c *gin.Context) {
 	}
 
 	parsedURL, parseErr := url.ParseRequestURI(req.URL)
-	if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+	if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || !utils.ValidRemoteHTTPURL(req.URL) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_url"})
 		return
 	}
@@ -1746,6 +1764,10 @@ func (h *Handler) handleGetPublicTaskStatusAPI(c *gin.Context) {
 	}
 
 	taskID := c.Param("task_id")
+	if remoteWorkerID(taskID) {
+		c.JSON(404, gin.H{"error": "not_found"})
+		return
+	}
 	task := tgclient.GetTask(taskID)
 	if task == nil || task.Owner != username {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Task not found"})
@@ -1788,6 +1810,10 @@ func (h *Handler) handleDeletePublicTaskAPI(c *gin.Context) {
 	}
 
 	taskID := c.Param("task_id")
+	if remoteWorkerID(taskID) {
+		c.JSON(404, gin.H{"error": "task_not_found"})
+		return
+	}
 	if rejectLegacyUpload(c, taskID, username) {
 		return
 	}
