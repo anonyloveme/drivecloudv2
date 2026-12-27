@@ -1,0 +1,74 @@
+name: DriveCloud V2 request owner review (secretless dispatcher)
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Fixed protected workflow to request
+        required: true
+        type: choice
+        options:
+          - sign
+          - publish
+      approved_proposal_sha256:
+        description: SHA-256 of the canonical protected reservation
+        required: true
+        type: string
+      previous_envelope_sha256:
+        description: Independently verified preceding envelope SHA-256 (genesis only before A)
+        required: true
+        type: string
+      expected_artifact_sha256:
+        description: Independently reviewed exact ARM64 artifact SHA-256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: drivecloud-v2-release-dispatch
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'anonyloveme/drivecloudv2' && github.ref == 'refs/heads/drivecloud-release-control' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - name: Build trusted release-control helper (no candidate code)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = refs/heads/drivecloud-release-control
+          umask 077
+          GOTOOLCHAIN=local GOPROXY=off CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/drivecloud-release-ci" ./cmd/drivecloud-release-ci
+      - name: Validate exact public candidate and dispatch fixed child
+        env:
+          STAGE: ${{ inputs.stage }}
+          APPROVED_SHA: ${{ inputs.approved_proposal_sha256 }}
+          PREVIOUS_SHA: ${{ inputs.previous_envelope_sha256 }}
+          EXPECTED_ASSET: ${{ inputs.expected_artifact_sha256 }}
+          PUBLIC_B64: ${{ vars.DRIVECLOUD_RELEASE_PUBLIC_B64 }}
+          PUBLIC_FP: ${{ vars.DRIVECLOUD_RELEASE_FINGERPRINT }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$STAGE" in
+            sign) MODE=; ;;
+            publish) MODE=-publish; ;;
+            *) exit 1 ;;
+          esac
+          "$RUNNER_TEMP/drivecloud-release-ci" "inspect$MODE" release-control "$APPROVED_SHA" "$PREVIOUS_SHA" "$PUBLIC_B64" "$PUBLIC_FP" >"$RUNNER_TEMP/selection.json"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["artifact_sha256"]==sys.argv[2]' "$RUNNER_TEMP/selection.json" "$EXPECTED_ASSET"
+          python3 scripts/release-control/github_gate.py "fetch-$STAGE" "$RUNNER_TEMP/selection.json" "$RUNNER_TEMP/verified-candidate"
+          "$RUNNER_TEMP/drivecloud-release-ci" "verify$MODE" release-control "$APPROVED_SHA" "$PREVIOUS_SHA" "$PUBLIC_B64" "$PUBLIC_FP" "$RUNNER_TEMP/verified-candidate/drivecloud-v2-linux-arm64"
+          python3 scripts/release-control/github_gate.py dispatch "$RUNNER_TEMP/selection.json" "$STAGE" "$EXPECTED_ASSET" >>"$GITHUB_STEP_SUMMARY"
