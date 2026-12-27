@@ -34,7 +34,10 @@ func serveIndex(c *gin.Context) {
 	c.Data(http.StatusOK, "text/html; charset=utf-8", indexHTML)
 }
 
-type WorkerLifecycleOptions struct{ Defer bool }
+type WorkerLifecycleOptions struct {
+	Defer  bool
+	Backup *SecureBackupRuntimeRef
+}
 type WorkerLifecycle struct {
 	Activate      func(context.Context) error
 	Drain         func(context.Context)
@@ -254,6 +257,8 @@ func SetupRouterWithWorkerLifecycle(cfg *config.Config, distFS fs.FS, legacyFS f
 	api := r.Group("/api")
 	api.Use(authMiddleware())
 	api.Use(csrfMiddleware())
+	registerDatabaseOverview(api, currentBackupDatabase, actualBackupAdmin)
+	registerBackupRuntimeRoutes(api, opts.Backup)
 	registerVaultRoutes(api, cfg)
 	{
 		api.POST("/folders/:id/file-requests", h.handleCreateFileRequest)
