@@ -1,0 +1,24 @@
+name: DriveCloud V2 candidate (no signing key)
+'on':
+  workflow_dispatch:
+    inputs:
+      approved_commit:
+        description: Reviewed master commit (40 lowercase hex)
+        required: true
+        type: string
+      version:
+        description: Product version 2.X.Y
+        required: true
+        type: string
+      legacy_inventory_sha256:
+        description: Independently reviewed Linux legacy inventory SHA-256
+        required: true
+        type: string
+permissions: {}
+jobs:
+  refuse_default_branch:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Select protected release-control branch
+      run: echo "Use the reviewed drivecloud-release-control branch; this registration
+        stub cannot build, sign or publish."; exit 1
