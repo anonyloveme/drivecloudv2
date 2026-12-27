@@ -1,0 +1,70 @@
+{
+  "packages": [
+    {
+      "name": "pdfjs-dist",
+      "version": "3.11.174",
+      "archiveBytes": 9265215,
+      "integrity": "sha512-TdTZPf1trZ8/UFu5Cx/GXB7GZM30LT+wWUNfsi6Bq8ePLnb+woNKtDymI2mxZYBpMbonNFqKmiz684DIfnd8dA==",
+      "members": [
+        [
+          "package/LICENSE",
+          "licenses/pdfjs-dist/LICENSE",
+          10174,
+          "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        ],
+        [
+          "package/build/pdf.min.js",
+          "js/pdf.min.js",
+          320004,
+          "5b5799e6f8c680663207ac5b42ee14eed2a406fa7af48f50c154f0c0b1566946"
+        ],
+        [
+          "package/build/pdf.worker.min.js",
+          "js/pdf.worker.min.js",
+          1087212,
+          "feabdf309770ed24bba31a5467836cdc8cf639c705af27d52b585b041bb8527b"
+        ]
+      ]
+    },
+    {
+      "name": "marked",
+      "version": "15.0.0",
+      "archiveBytes": 178960,
+      "integrity": "sha512-0mouKmBROJv/WSHJBPZZyYofUgawMChnD5je/g+aOBXsHDjb/IsnTQj7mnhQZu+qPJmRQ0ecX3mLGEUm3BgwYA==",
+      "members": [
+        [
+          "package/LICENSE.md",
+          "licenses/marked/LICENSE.md",
+          2942,
+          "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c"
+        ],
+        [
+          "package/marked.min.js",
+          "js/marked.min.js",
+          39233,
+          "82c375b84779649a4a04248d75e1d4a6124e7378c48d516bccf176455e439940"
+        ]
+      ]
+    },
+    {
+      "name": "dompurify",
+      "version": "3.2.4",
+      "archiveBytes": 81423,
+      "integrity": "sha512-ysFSFEDVduQpyhzAob/kkuJjf5zWkZD8/A9ywSp1byueyuCfHamrCBa14/Oc2iiB0e51B+NpxSl5gmzn+Ms/mg==",
+      "members": [
+        [
+          "package/LICENSE",
+          "licenses/dompurify/LICENSE",
+          27729,
+          "1b02e03c3fb4f87d476c128f0eb9def1f5a1709d28b180465228bd41574623b7"
+        ],
+        [
+          "package/dist/purify.min.js",
+          "js/purify.min.js",
+          22216,
+          "8eb41b658831fab175fad9bcd00fcb2d84e0ed3a25a55053d4ecd4444b8b43a0"
+        ]
+      ]
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import (
 	"telecloud/config"
 	"telecloud/database"
 	"telecloud/tgclient"
+	"telecloud/writers"
 	"time"
 
 	"github.com/google/uuid"
@@ -293,7 +294,13 @@ func (b *TelecloudBackend) DeleteObject(bucketName, objectName string) (gofakes3
 
 	// Clean up Telegram messages in background (non-blocking).
 	if len(msgIDsToDelete) > 0 {
-		go tgclient.DeleteMessages(context.Background(), b.cfg, msgIDsToDelete)
+		// The gofakes3 backend interface has no request context. Its enclosing
+		// S3 HTTP handler is synchronous, so retain that S3 lease before return.
+		finish, ok := writers.RetainScope(writers.S3, writers.S3)
+		if !ok {
+			return gofakes3.ObjectDeleteResult{}, writers.ErrFenced
+		}
+		go func() { defer finish(); tgclient.DeleteMessages(context.Background(), b.cfg, msgIDsToDelete) }()
 	}
 
 	return gofakes3.ObjectDeleteResult{IsDeleteMarker: false}, nil

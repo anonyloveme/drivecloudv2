@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"telecloud/writers"
 	"time"
 
 	"github.com/google/uuid"
@@ -347,8 +348,15 @@ func startCommittedCleanup(cfg *config.Config, job overwriteCleanup) {
 	if cfg == nil {
 		return
 	}
+	// The durable cleanup record already exists. If fenced, defer its cleanup
+	// for explicit reconciliation, never spawn a late untracked writer.
+	finish, ok := writers.Acquire(writers.Maintenance)
+	if !ok {
+		return
+	}
 	snapshot := *cfg
 	go func() {
+		defer finish()
 		scope := currentOverwriteScope(&snapshot)
 		if err := processOverwriteCleanup(context.Background(), job, scope, func(ctx context.Context, ids []int) error {
 			return deleteScopedCleanup(ctx, &snapshot, scope, ids)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"telecloud/writers"
 	"time"
 
 	"telecloud/config"
@@ -148,7 +149,13 @@ func (r *tgFileReader) triggerPrefetch(offset int64, limit int64) {
 		return
 	}
 
+	finish, ok := writers.Acquire(writers.Telegram)
+	if !ok {
+		<-r.prefetchSem
+		return
+	}
 	go func() {
+		defer finish()
 		defer func() { <-r.prefetchSem }()
 
 		// A file reference resolved by one client must not be used by a
@@ -686,35 +693,43 @@ func (r *multiPartReader) Read(p []byte) (int, error) {
 				nextPart := r.parts[nextIdx]
 				r.mu.Unlock()
 
-				go func() {
-					reader, err := getSinglePartReader(r.ctx, nextPart.MessageID, nextPart.Size, r.scope, r.fileID, r.owner)
+				finish, ok := writers.Acquire(writers.Telegram)
+				if ok {
+					go func() {
+						defer finish()
+						reader, err := getSinglePartReader(r.ctx, nextPart.MessageID, nextPart.Size, r.scope, r.fileID, r.owner)
 
+						r.mu.Lock()
+						defer r.mu.Unlock()
+
+						// Check if reader has been closed/cancelled in the meantime
+						if r.ctx.Err() != nil {
+							if err == nil && reader != nil {
+								reader.Close()
+							}
+							return
+						}
+
+						// Check if the user has seeked away to a different part index
+						if r.nextPartIndex != nextIdx {
+							if err == nil && reader != nil {
+								reader.Close()
+							}
+							return
+						}
+
+						if err == nil {
+							r.nextReader = reader
+						} else {
+							// Allow retry on error
+							r.nextInitialized = false
+						}
+					}()
+				} else {
 					r.mu.Lock()
-					defer r.mu.Unlock()
-
-					// Check if reader has been closed/cancelled in the meantime
-					if r.ctx.Err() != nil {
-						if err == nil && reader != nil {
-							reader.Close()
-						}
-						return
-					}
-
-					// Check if the user has seeked away to a different part index
-					if r.nextPartIndex != nextIdx {
-						if err == nil && reader != nil {
-							reader.Close()
-						}
-						return
-					}
-
-					if err == nil {
-						r.nextReader = reader
-					} else {
-						// Allow retry on error
-						r.nextInitialized = false
-					}
-				}()
+					r.nextInitialized = false
+					r.mu.Unlock()
+				}
 			} else {
 				r.mu.Unlock()
 			}

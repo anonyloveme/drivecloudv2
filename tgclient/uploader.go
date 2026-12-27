@@ -3,6 +3,7 @@ package tgclient
 import (
 	"context"
 	"fmt"
+	"telecloud/writers"
 
 	"crypto/tls"
 	"io"
@@ -958,8 +959,15 @@ func ProcessRemoteUpload(ctx context.Context, url, path, taskID string, cfg *con
 			return
 		}
 
-		// Handover to ProcessCompleteUpload asynchronously
+		// Handover to ProcessCompleteUpload asynchronously; retain task lease.
+		finish, ok := writers.RetainScope(writers.Upload, writers.Upload)
+		if !ok {
+			_ = os.Remove(tempFilePath)
+			UpdateTask(taskID, "error", 0, "writer_admission_fenced", owner)
+			return
+		}
 		go func() {
+			defer finish()
 			defer os.Remove(tempFilePath)
 			ProcessCompleteUpload(ctx, tempFilePath, filename, path, mimeType, taskID, cfg, overwrite, owner)
 		}()

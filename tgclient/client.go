@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"telecloud/writers"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -303,6 +304,8 @@ func (s *DBSessionStorage) LoadSession(ctx context.Context) ([]byte, error) {
 }
 
 func (s *DBSessionStorage) StoreSession(ctx context.Context, data []byte) error {
+	finish := writers.Session()
+	defer finish()
 	enc, err := utils.EncryptAEAD(data)
 	if err != nil {
 		return err
@@ -441,7 +444,9 @@ func Run(ctx context.Context, cfg *config.Config, cb func(ctx context.Context) e
 	// 1. Initialize main Telegram session FIRST
 	log.Println("Initializing main Telegram session...")
 	mainStarted := make(chan struct{})
+	mainFinished := writers.RuntimeSession()
 	go func() {
+		defer mainFinished()
 		err := Client.Run(tgCtx, func(ctx context.Context) error {
 			status, err := Client.Auth().Status(ctx)
 			if err != nil {
@@ -491,7 +496,9 @@ func Run(ctx context.Context, cfg *config.Config, cb func(ctx context.Context) e
 					botCtx, botCancel := context.WithCancel(ctx)
 					BotPool[i].Cancel = botCancel
 					BotPool[i].Ctx = botCtx
+					botFinished := writers.RuntimeSession()
 					go func(idx int, r chan bool, bCtx context.Context) {
+						defer botFinished()
 						b := &BotPool[idx]
 						log.Printf("Initializing Bot #%d session...", idx+1)
 
@@ -509,7 +516,9 @@ func Run(ctx context.Context, cfg *config.Config, cb func(ctx context.Context) e
 						if err != nil && err != context.Canceled {
 							if strings.Contains(err.Error(), "AUTH_KEY_UNREGISTERED") {
 								log.Printf("Bot #%d: session invalid, clearing and retrying...", idx+1)
+								finish := writers.Session()
 								database.DB.Exec("DELETE FROM tg_sessions WHERE session_id = ?", b.Token)
+								finish()
 							}
 							log.Printf("Warning: Bot #%d encountered an error and will be disabled: %v", idx+1, err)
 							b.Deleted = true
@@ -840,7 +849,9 @@ func UpdateBotPool(cfg *config.Config, newTokens []string) {
 	// 3. Start bots if system is running
 	if atomic.LoadInt32(&mainRunning) == 1 && !SkipBotPool {
 		for i := range BotPool {
+			botFinished := writers.RuntimeSession()
 			go func(idx int) {
+				defer botFinished()
 				b := &BotPool[idx]
 				log.Printf("Initializing dynamic Bot #%d session...", idx+1)
 				err := b.Client.Run(b.Ctx, func(ctx context.Context) error {
@@ -853,7 +864,9 @@ func UpdateBotPool(cfg *config.Config, newTokens []string) {
 				})
 				if err != nil && err != context.Canceled {
 					if strings.Contains(err.Error(), "AUTH_KEY_UNREGISTERED") {
+						finish := writers.Session()
 						database.DB.Exec("DELETE FROM tg_sessions WHERE session_id = ?", b.Token)
+						finish()
 					}
 					log.Printf("Warning: Dynamic Bot #%d encountered error: %v", idx+1, err)
 					b.Deleted = true
@@ -870,9 +883,14 @@ func registerBotUpdateHandlers(dispatcher *tg.UpdateDispatcher, botToken string)
 		// Capture values before the goroutine — ctx will be released by the
 		// dispatcher once this handler returns, so we use Background() for
 		// the actual (potentially long-running) work.
+		done, ok := writers.Acquire(writers.Telegram)
+		if !ok {
+			return writers.ErrFenced
+		}
 		msg := u.Message
 		entities := e
 		go func() {
+			defer done()
 			botFileWorkers <- struct{}{}        // acquire slot
 			defer func() { <-botFileWorkers }() // release slot
 			workCtx := context.Background()
@@ -1238,13 +1256,18 @@ func handleBotNewMessage(ctx context.Context, e tg.Entities, msgClass tg.Message
 	}
 	confirmText := fmt.Sprintf("✅ <b>Successfully received file:</b> <code>%s</code>\n📂 <b>Folder:</b> <code>/%s</code>\n☁️ <b>Drive upload completed!</b>", uniqueFilename, cleanRelFolder)
 	confirmMsgOpt := html.String(nil, confirmText)
-	go func() {
-		botSender := message.NewSender(botClient)
-		_, sendErr := botSender.To(fromPeer).Silent().StyledText(context.Background(), confirmMsgOpt)
-		if sendErr != nil {
-			log.Printf("[BotPool] Failed to send confirmation response to user %d: %v", senderUserID, sendErr)
-		}
-	}()
+	// Parent bot intake remains leased until this confirmation child is registered.
+	finish, ok := writers.RetainScope(writers.Telegram, writers.Telegram)
+	if ok {
+		go func() {
+			defer finish()
+			botSender := message.NewSender(botClient)
+			_, sendErr := botSender.To(fromPeer).Silent().StyledText(context.Background(), confirmMsgOpt)
+			if sendErr != nil {
+				log.Printf("[BotPool] Failed to send confirmation response to user %d: %v", senderUserID, sendErr)
+			}
+		}()
+	}
 
 	log.Printf("[BotPool] Successfully received, forwarded, and recorded file %s (%d bytes) in %s belonging to %s as message %d", uniqueFilename, docSize, folderPath, ownerUsername, newMessageID)
 	return nil

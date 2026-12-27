@@ -20,6 +20,7 @@ import (
 	"telecloud/remoteworker"
 	"telecloud/tgclient"
 	"telecloud/utils"
+	"telecloud/writers"
 	"time"
 )
 
@@ -394,14 +395,21 @@ func (h *Handler) startWorkerDownload(c *gin.Context, a workerOwner, req remotew
 		c.JSON(409, gin.H{"error": "worker_destination_changed"})
 		return
 	}
+	_, finish, ok := writers.Fork(c.Request.Context(), writers.RemoteWorker)
+	if !ok {
+		h.workerJobs.release(id, j)
+		workerHTTPError(c, remoteworker.ErrUnavailable)
+		return
+	}
 	initial, e := h.submitWorker(c.Request.Context(), j, req)
 	if e != nil {
+		defer finish()
 		h.workerJobs.release(id, j)
 		workerHTTPError(c, e)
 		return
 	}
 	tgclient.UpdateTaskWithSpeed(id, "downloading", 0, "worker_fetching", workerLabel(req.Kind), a.username, 0, 0, 0)
-	go h.processWorkerDownload(id, j, a, d, initial)
+	go func() { defer finish(); h.processWorkerDownload(id, j, a, d, initial) }()
 	c.JSON(http.StatusOK, gin.H{"status": "started", "task_id": id})
 }
 func (h *Handler) processWorkerDownload(id string, j *workerJob, a workerOwner, d workerDestination, initial remoteworker.State) {

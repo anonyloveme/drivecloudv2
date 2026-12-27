@@ -69,7 +69,9 @@ func rootPeer(c *net.UnixConn) bool {
 	if raw.Control(func(fd uintptr) { cred, ce = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }) != nil || ce != nil || cred == nil {
 		return false
 	}
-	return cred.Uid == 0 && cred.Pid > 0
+	// The host controller root PID is not visible inside the app PID namespace.
+	// UID/GID authenticate the kernel peer; host pins the exact listener separately.
+	return cred.Uid == 0 && cred.Gid == 0 && cred.Pid >= 0
 }
 
 type ControlServer struct {
