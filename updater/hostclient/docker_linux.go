@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -181,7 +182,29 @@ func (c dcInspect) digest() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	p, e := json.Marshal([]any{c.Image, c.Path, c.Args, a, b, c.Mounts})
+	// Docker 29.4 and earlier expose mount points from a map in inspect.
+	// Canonicalize only the outer observation of a unique, non-overlapping
+	// destination set. Neither the actual configured mount order nor any
+	// source, type, propagation, access bit, Config/HostConfig or argv is
+	// altered. Refuse ambiguous destinations instead of sorting them away.
+	mounts := slices.Clone(c.Mounts)
+	seen := make(map[string]bool, len(mounts))
+	for _, m := range mounts {
+		d := m.Destination
+		if !filepath.IsAbs(d) || d == "/" || filepath.Clean(d) != d || strings.IndexByte(d, 0) >= 0 || seen[d] {
+			return "", ErrRuntime
+		}
+		seen[d] = true
+	}
+	for d := range seen {
+		for parent := filepath.Dir(d); parent != "/"; parent = filepath.Dir(parent) {
+			if seen[parent] {
+				return "", ErrRuntime
+			}
+		}
+	}
+	slices.SortFunc(mounts, func(x, y dcMount) int { return strings.Compare(x.Destination, y.Destination) })
+	p, e := json.Marshal([]any{c.Image, c.Path, c.Args, a, b, mounts})
 	if e != nil {
 		return "", ErrRuntime
 	}
