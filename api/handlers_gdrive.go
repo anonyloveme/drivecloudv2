@@ -15,6 +15,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"telecloud/writers"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -318,7 +319,16 @@ func (h *Handler) handlePostGDriveImport(c *gin.Context) {
 	tgclient.TaskCancels[taskID] = cancel
 	tgclient.TaskMutex.Unlock()
 	tgclient.UpdateGoogleImportTask(taskID, owner, "processing", "Google Drive: listing", ws.GoogleImportProgress{AccountScope: googleAccountScope(authority)})
-	go h.processDrivePlan(ctx, cancel, client, ref, taskID, pinnedDest, authority, req.ConflictMode)
+	_, finish, ok := writers.Fork(c.Request.Context(), writers.Google)
+	if !ok {
+		cancel()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+		return
+	}
+	go func() {
+		defer finish()
+		h.processDrivePlan(ctx, cancel, client, ref, taskID, pinnedDest, authority, req.ConflictMode)
+	}()
 	c.JSON(200, gin.H{"task_id": taskID})
 }
 func (h *Handler) handleGetGDriveStatus(c *gin.Context) {

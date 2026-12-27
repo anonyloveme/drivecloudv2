@@ -11,6 +11,7 @@ import (
 	"telecloud/config"
 	"telecloud/remoteworker"
 	"telecloud/tgclient"
+	"telecloud/writers"
 	"time"
 )
 
@@ -148,11 +149,43 @@ func (h *Handler) activateIsolatedWorker(ctx context.Context, staged bool) error
 	r.mu.Unlock()
 	h.worker = worker
 	if len(old) > 0 {
-		go r.recover(worker, old)
+		// Recovery writes the broker ledger and may stop orphaned remote work.
+		// If launching while fenced, leave the unresolved journal blocked rather
+		// than silently auto-recover before the new deployment is admitted.
+		done, ok := writers.Acquire(writers.RemoteWorker)
+		if !ok {
+			r.mu.Lock()
+			r.recovering = false
+			r.blocked = true
+			r.mu.Unlock()
+			return errStagedWorkerRecoveryReview
+		}
+		go func() { defer done(); r.recover(worker, old) }()
 	}
 	return nil
 }
 
+// IsolatedWorkerIdleForUpdate is a conservative app-side registry probe.
+// The host must separately establish that no broker/export workers remain.
+func (h *Handler) IsolatedWorkerIdleForUpdate() bool {
+	h.workerLifecycleMu.Lock()
+	defer h.workerLifecycleMu.Unlock()
+	r := h.workerJobs
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.draining || r.recovering || r.blocked {
+		return false
+	}
+	for _, j := range r.jobs {
+		if j.terminal == "" {
+			return false
+		}
+	}
+	return true
+}
 func (h *Handler) IsolatedWorkerParked() bool {
 	h.workerLifecycleMu.Lock()
 	defer h.workerLifecycleMu.Unlock()

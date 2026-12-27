@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"telecloud/writers"
 	"time"
 
 	"github.com/gotd/td/telegram"
@@ -74,11 +75,16 @@ func GetActiveWebAuth() *WebAuth {
 }
 
 func StartWebAuth(cfg *config.Config) error {
+	finish, ok := writers.Acquire(writers.Telegram)
+	if !ok {
+		return writers.ErrFenced
+	}
 	authMu.Lock()
 	wa := replaceActiveAuthLocked()
 	authMu.Unlock()
 
 	go func(w *WebAuth) {
+		defer finish()
 		log.Println("Web Auth: Initializing Telegram client...")
 
 		client, runCtx, _, err := initWebAuthClient(w, cfg)
@@ -133,6 +139,10 @@ func StartWebAuth(cfg *config.Config) error {
 }
 
 func StartQRAuth(cfg *config.Config) error {
+	finish, ok := writers.Acquire(writers.Telegram)
+	if !ok {
+		return writers.ErrFenced
+	}
 	authMu.Lock()
 	wa := replaceActiveAuthLocked()
 
@@ -145,6 +155,7 @@ func StartQRAuth(cfg *config.Config) error {
 		wa.SetState("success")
 		authMu.Unlock()
 		log.Println("QR Auth: session already authorized, skipping QR flow")
+		finish()
 		return nil
 	}
 
@@ -153,6 +164,7 @@ func StartQRAuth(cfg *config.Config) error {
 	wa.scheduleQRDeadline(45 * time.Second)
 
 	go func(w *WebAuth) {
+		defer finish()
 		log.Println("QR Auth: Initializing Telegram client...")
 		client, runCtx, dispatcher, err := initWebAuthClient(w, cfg)
 		if err != nil {

@@ -19,6 +19,7 @@ import (
 	"telecloud/database"
 	"telecloud/tgclient"
 	"telecloud/utils"
+	"telecloud/writers"
 	"telecloud/ws"
 	"time"
 
@@ -607,9 +608,16 @@ func (h *Handler) handlePostUpload(c *gin.Context) {
 		ov := overwriteFlag
 		// Register the context before starting the goroutine. Cancellation may
 		// arrive after the HTTP response but before the Telegram worker runs.
-		processingCtx, cancelProcessing := context.WithCancel(context.Background())
+		child, finish, ok := writers.Fork(c.Request.Context(), writers.Upload)
+		if !ok {
+			state.uploadStarted = false
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+			return
+		}
+		processingCtx, cancelProcessing := context.WithCancel(child)
 		state.cancelProcessing = cancelProcessing
 		go func() {
+			defer finish()
 			defer cancelProcessing()
 			defer func() {
 				state.Lock()
@@ -685,7 +693,15 @@ func (h *Handler) handlePostRemoteUpload(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "invalid_task_id"})
 		return
 	}
-	go tgclient.ProcessRemoteUpload(context.Background(), remoteURL, dbPath, taskID, h.cfg, overwrite, username)
+	child, finish, ok := writers.Fork(c.Request.Context(), writers.Upload)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+		return
+	}
+	go func() {
+		defer finish()
+		tgclient.ProcessRemoteUpload(child, remoteURL, dbPath, taskID, h.cfg, overwrite, username)
+	}()
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "processing",
@@ -1620,9 +1636,16 @@ func (h *Handler) handlePublicUploadAPI(c *gin.Context) {
 		}
 		tgclient.UpdateTaskWithFile(taskID, "processing", 0, "uploading_to_telegram", filename, username, fileSize, 0)
 
+		child, finish, ok := writers.Fork(c.Request.Context(), writers.Upload)
+		if !ok {
+			os.Remove(tempFilePath)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+			return
+		}
 		go func() {
+			defer finish()
 			defer os.Remove(tempFilePath)
-			fileID, finalName, err := tgclient.ProcessCompleteUploadSync(context.Background(), tempFilePath, filename, dbPath, mimeType, taskID, h.cfg, overwrite, username)
+			fileID, finalName, err := tgclient.ProcessCompleteUploadSync(child, tempFilePath, filename, dbPath, mimeType, taskID, h.cfg, overwrite, username)
 			if err == nil {
 				if shareMode == "public" || shareMode == "folder" {
 					h.publicShareItem(origin, fileID, shareMode, dbPath, username, make(gin.H))
@@ -1732,8 +1755,14 @@ func (h *Handler) handlePublicRemoteUploadAPI(c *gin.Context) {
 		}
 		tgclient.UpdateTaskWithFile(taskID, "processing", 0, "remote_download_queued", filename, username, 0, 0)
 
+		child, finish, ok := writers.Fork(c.Request.Context(), writers.Upload)
+		if !ok {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+			return
+		}
 		go func() {
-			fileID, finalName, err := tgclient.ProcessRemoteUploadSync(context.Background(), req.URL, dbPath, taskID, h.cfg, req.Overwrite, username)
+			defer finish()
+			fileID, finalName, err := tgclient.ProcessRemoteUploadSync(child, req.URL, dbPath, taskID, h.cfg, req.Overwrite, username)
 			if err == nil {
 				if shareMode == "public" || shareMode == "folder" {
 					h.publicShareItem(origin, fileID, shareMode, dbPath, username, make(gin.H))

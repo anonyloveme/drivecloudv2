@@ -1,0 +1,7 @@
+[Unit]
+Description=DriveCloud update ingress (proposed reserved loopback port)
+[Socket]
+ListenStream=127.0.0.1:28091
+FileDescriptorName=dc-gate-http
+Service=drivecloud-update-gateway.service
+NoDelay=true

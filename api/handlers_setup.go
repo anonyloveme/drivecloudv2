@@ -11,6 +11,7 @@ import (
 	"telecloud/database"
 	"telecloud/tgclient"
 	"telecloud/utils"
+	"telecloud/writers"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -163,7 +164,10 @@ func (h *Handler) handleSetupConfig(c *gin.Context) {
 
 func (h *Handler) handleSetupTGPhone(c *gin.Context) {
 	phone := c.PostForm("phone")
-	tgclient.StartWebAuth(h.cfg)
+	if err := tgclient.StartWebAuth(h.cfg); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+		return
+	}
 	wa := tgclient.GetActiveWebAuth()
 	if wa != nil {
 		wa.SubmitPhone(phone)
@@ -172,7 +176,10 @@ func (h *Handler) handleSetupTGPhone(c *gin.Context) {
 }
 
 func (h *Handler) handleSetupTGQR(c *gin.Context) {
-	tgclient.StartQRAuth(h.cfg)
+	if err := tgclient.StartQRAuth(h.cfg); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
 }
 
@@ -254,6 +261,12 @@ func (h *Handler) handleSetupRestart(c *gin.Context) {
 	adminUser := database.GetSetting("admin_username")
 	if adminUser == "" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "setup not finished"})
+		return
+	}
+	// Restart is process lifetime activity, not merely the HTTP response.
+	// Never report safe_to_stop if a manual restart is already scheduled.
+	if !writers.ReserveRestart() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "restarting"})

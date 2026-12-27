@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 
+const releaseOffline = process.argv[2] === '--release-offline';
 const STATIC_DOWNLOADS = [
   { url: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',        out: 'static/js/pdf.min.js' },
   { url: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js', out: 'static/js/pdf.worker.min.js' },
@@ -136,6 +137,11 @@ async function main() {
   function buildTailwind() {
     return new Promise((resolve, reject) => {
       // const tailwindBin = path.join('node_modules', '.bin', 'tailwindcss');
+      if (releaseOffline) {
+        const cli = path.resolve('node_modules/@tailwindcss/cli/dist/index.mjs');
+        execFile(process.execPath, [cli, '-i', 'static/css/input.css', '-o', 'static/css/tailwind.css', '--minify'], {windowsHide:true}, err => err ? reject(err) : resolve());
+        return;
+      }
       execFile('bun', ['run', 'tailwindcss', '-i', 'static/css/input.css', '-o', 'static/css/tailwind.css', '--minify'],
         { stdio: 'inherit', shell: process.platform === 'win32' },
         (err) => err ? reject(err) : resolve()
@@ -173,10 +179,20 @@ async function main() {
 
   copyNodeModuleAssets();
 
+  if (releaseOffline) {
+    if (process.argv.length !== 4) throw Error('provide an absolute verified vendor cache');
+    // A fresh isolated checkout is required: Tailwind scans JS, so feeding
+    // generated JS back into the scanner would make repeat builds unstable.
+    if (fs.readdirSync('static/js').some(n=>n.endsWith('.min.js')) || fs.existsSync('static/css/tailwind.css')) throw Error('use fresh build snapshot');
+    if (fs.lstatSync('node_modules').isSymbolicLink() || fs.realpathSync('node_modules') !== path.join(fs.realpathSync('.'),'node_modules')) throw Error('release toolchain must be installed in the snapshot');
+    if (!fs.lstatSync('node_modules').isDirectory() || fs.realpathSync('node_modules') !== path.join(fs.realpathSync('.'), 'node_modules')) throw new Error('Physical local node_modules required for reproducible chunk paths');
+    await buildTailwind();
+    require('../scripts/legacy-assets-v2/vendor.cjs').stage(process.argv[3], path.resolve('static'));
+  }
   const tasks = [
-    wrap('tailwind', buildTailwind),
+    ...(releaseOffline ? [] : [wrap('tailwind', buildTailwind)]),
     wrap('locales', () => Promise.resolve(syncAndMinifyLocales())),
-    ...STATIC_DOWNLOADS.map(({ url, out }) => wrap(out, () => download(url, out))),
+    ...(releaseOffline ? [] : STATIC_DOWNLOADS).map(({ url, out }) => wrap(out, () => download(url, out))),
     ...allBuilds.map(({ in: entryPoint, out: outfile, bundle }) =>
       wrap(outfile, () => esbuild.build({
         entryPoints: [entryPoint],
