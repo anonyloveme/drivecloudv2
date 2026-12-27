@@ -608,9 +608,11 @@ func (r *Recovery) Restore(ctx context.Context, x RuntimeIntent, from tx.Phase) 
 		if stageRestart && r.ExpectedStage == nil {
 			return ErrRuntime
 		}
-		if r.Docker.StartSealedOriginal(c, x, canStart) != nil {
+		startErr := r.Docker.StartSealedOriginal(c, x, canStart)
+		if !startMayObserve(c, startErr) {
 			return ErrRuntime
 		}
+		uncertain := startErr == errStartAckUnknown
 		timer := time.NewTimer(35 * time.Second)
 		defer timer.Stop()
 		ticker := time.NewTicker(200 * time.Millisecond)
@@ -618,6 +620,18 @@ func (r *Recovery) Restore(ctx context.Context, x RuntimeIntent, from tx.Phase) 
 		for {
 			b, e := r.Docker.BindLiveDB(c, x.Old.Identity, x.Old.Run, x.Old.Data, x.Old.DB)
 			if e == nil && b.Seen != x.Old.Seen {
+				if uncertain {
+					var exact RuntimeBinding
+					if readOnce(root, "old-restore-start-intent.json", &exact) != nil || exact != x.Old ||
+						closed(c) != nil || sealedTrial(c) != nil || r.old(c, x, b.Seen) != nil || c.Err() != nil {
+						return ErrRuntime
+					}
+					select {
+					case <-timer.C:
+						return ErrRuntime
+					default:
+					}
+				}
 				if writeOnce(root, "old-restore-observed.json", b.Seen) != nil {
 					return ErrRuntime
 				}

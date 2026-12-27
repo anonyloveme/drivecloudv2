@@ -57,8 +57,22 @@ func (d *Docker) createStartChecked(ctx context.Context, p CandidatePlan, verify
 	if e != nil {
 		return pin, Observed{}, e
 	}
-	if saveCandidateProof(p, "start-intent", pin) != nil || d.StartCandidate(ctx, pin, prior) != nil {
+	if saveCandidateProof(p, "start-intent", pin) != nil {
 		return pin, Observed{}, ErrRuntime
+	}
+	startErr := d.StartCandidate(ctx, pin, prior)
+	if !startMayObserve(ctx, startErr) {
+		return pin, Observed{}, ErrRuntime
+	}
+	uncertain := startErr == errStartAckUnknown
+	// A sent but unacknowledged start is never dispatched again. The same
+	// pinned candidate must be observed within the existing 20s budget.
+	if uncertain {
+		var recorded CandidatePin
+		exact, e := LoadCandidatePin(p.Job, p.ArtifactSHA, p.Private)
+		if e != nil || exact != pin || readOnce(p.root(), candidateStage(p)+"-start-intent.json", &recorded) != nil || recorded != pin {
+			return pin, Observed{}, ErrRuntime
+		}
 	}
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
@@ -70,6 +84,18 @@ func (d *Docker) createStartChecked(ctx context.Context, p CandidatePlan, verify
 		}
 		o, e := d.ObserveCandidate(ctx, pin)
 		if e == nil {
+			if uncertain {
+				var recorded CandidatePin
+				if d.others(ctx, pin.CID, pin.Plan.data()) != nil || verify(ctx) != nil ||
+					readOnce(p.root(), candidateStage(p)+"-start-intent.json", &recorded) != nil || recorded != pin || ctx.Err() != nil {
+					return pin, Observed{}, ErrRuntime
+				}
+				select {
+				case <-timer.C:
+					return pin, Observed{}, ErrRuntime
+				default:
+				}
+			}
 			if saveCandidateProof(p, "observed", o) != nil {
 				return pin, Observed{}, ErrRuntime
 			}
@@ -158,6 +184,5 @@ func (d *Docker) StartSealedOriginal(ctx context.Context, x RuntimeIntent, preAd
 	if writeOnce(root, "old-restore-start-intent.json", x.Old) != nil || preAdmission(ctx) != nil || d.Seal(ctx, x.Old.Run) != nil {
 		return ErrRuntime
 	}
-	_, e = d.req(ctx, "POST", "/v1.41/containers/"+x.Old.Run.CID+"/start", 204, 0, nil)
-	return e
+	return d.startOnce(ctx, x.Old.Run.CID)
 }

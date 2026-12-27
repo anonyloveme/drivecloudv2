@@ -231,8 +231,7 @@ func (d *Docker) StartCandidate(ctx context.Context, p CandidatePin, verify Cand
 	if e != nil || !p.matches(c) || !candidateCreated(c.State) || d.candidateNetwork(ctx, p, c.State) != nil || d.others(ctx, p.CID, p.Plan.data()) != nil || checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
-	_, e = d.req(ctx, "POST", "/v1.41/containers/"+p.CID+"/start", 204, 0, nil)
-	return e
+	return d.startOnce(ctx, p.CID)
 }
 func (d *Docker) ObserveCandidate(ctx context.Context, p CandidatePin) (Observed, error) {
 	c, e := d.inspect(ctx, p.CID)

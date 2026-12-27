@@ -15,12 +15,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -92,8 +94,51 @@ func NewDocker() (*Docker, error) {
 	return &Docker{&http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, "/proc"}, nil
 }
 func (d *Docker) req(ctx context.Context, method, path string, expect int, max int64, body io.Reader) ([]byte, error) {
+	return d.request(ctx, method, path, expect, max, body, false)
+}
+
+// errStartAckUnknown is not success. A caller with a durable exact start
+// intent may only enter its existing bounded read-only observation path.
+var errStartAckUnknown = errors.New("host_start_ack_unknown")
+
+func startMayObserve(ctx context.Context, e error) bool {
+	return ctx != nil && ctx.Err() == nil && (e == nil || e == errStartAckUnknown)
+}
+
+// Only this fixed one-shot mutation may classify a no-response wire timeout.
+// Other Docker calls retain the original generic failure behavior.
+func (d *Docker) startOnce(ctx context.Context, cid string) error {
+	if !hexID.MatchString(cid) {
+		return ErrRuntime
+	}
+	_, e := d.request(ctx, "POST", "/v1.41/containers/"+cid+"/start", 204, 0, nil, true)
+	return e
+}
+
+func (d *Docker) request(ctx context.Context, method, path string, expect int, max int64, body io.Reader, start bool) ([]byte, error) {
 	if ctx == nil || d == nil || d.client == nil || !strings.HasPrefix(path, "/v1.41/") || strings.ContainsAny(path, "#\x00\r\n") {
 		return nil, ErrRuntime
+	}
+	// WroteRequest alone does not prove daemon execution. It narrows ambiguity
+	// to exactly one complete request write; a real running generation must
+	// still be proven separately. Never classify partial replies or replays.
+	var writes, complete atomic.Int32
+	var responseByte atomic.Bool
+	if start {
+		if ctx.Err() != nil || method != "POST" || expect != 204 || max != 0 || body != nil ||
+			!strings.HasPrefix(path, "/v1.41/containers/") || !strings.HasSuffix(path, "/start") ||
+			!hexID.MatchString(strings.TrimSuffix(strings.TrimPrefix(path, "/v1.41/containers/"), "/start")) {
+			return nil, ErrRuntime
+		}
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(i httptrace.WroteRequestInfo) {
+				writes.Add(1)
+				if i.Err == nil {
+					complete.Add(1)
+				}
+			},
+			GotFirstResponseByte: func() { responseByte.Store(true) },
+		})
 	}
 	rq, e := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
 	if e != nil {
@@ -104,6 +149,11 @@ func (d *Docker) req(ctx context.Context, method, path string, expect int, max i
 	}
 	rr, e := d.client.Do(rq)
 	if e != nil {
+		var n net.Error
+		if start && rr == nil && ctx.Err() == nil && writes.Load() == 1 && complete.Load() == 1 &&
+			!responseByte.Load() && errors.As(e, &n) && n.Timeout() {
+			return nil, errStartAckUnknown
+		}
 		return nil, ErrRuntime
 	}
 	defer rr.Body.Close()
