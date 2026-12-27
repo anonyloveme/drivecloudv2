@@ -11,6 +11,7 @@ import (
 	"telecloud/tgclient"
 	"telecloud/utils"
 	"telecloud/webdav"
+	"telecloud/writers"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -783,6 +784,12 @@ func (h *Handler) handlePostRestart(c *gin.Context) {
 	// child account could take the service down repeatedly.
 	if !c.GetBool("is_admin") {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	// Restart is process lifetime activity, not merely the HTTP response.
+	// Never report safe_to_stop if a manual restart is already scheduled.
+	if !writers.ReserveRestart() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "writer_admission_fenced"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "restarting"})

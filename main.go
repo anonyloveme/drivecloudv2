@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"telecloud/writers"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,6 +104,13 @@ func mustGetwd() string {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--updater-offline-preflight" {
+		if updaterOfflineProbe() != nil {
+			os.Exit(2)
+		}
+		return
+	}
+
 	// Fix environment variables for Termux/Android to ensure FFmpeg/YT-DLP work correctly
 	fixTermuxEnvironment()
 
@@ -118,6 +127,12 @@ func main() {
 		return
 	}
 
+	if e := writers.InitFromEnv(); e != nil {
+		fatalf("Writer control preflight failed: %v", e)
+	}
+	if writers.Managed() && (*authFlag || *resetPassFlag) {
+		fatalf("Managed updater run cannot perform CLI auth/reset")
+	}
 	fmt.Printf("\n")
 	fmt.Printf("  ╔╦╗┬─┐┌─┐┌─┐\n")
 	fmt.Printf("   ║ ├┬┘├┤ └─┐\n")
@@ -311,6 +326,13 @@ func main() {
 		log.Println("Staged readiness active: all public HTTP and bot intake closed; waiting for private root promotion.")
 	}
 
+	writers.ConfigureHooks(workerLife.IdleForUpdate, func() bool {
+		return tgclient.IsAuthorized() && tgclient.IsRunning() && tgclient.IsSystemReady() && (stagedGate == nil || stagedGate.IsPromoted())
+	})
+	handler = writers.WrapHTTP(handler)
+	if e := writers.StartControl(appCtx); e != nil {
+		fatalf("Writer control startup failed: %v", e)
+	}
 	listenAddr := cfg.ListenAddr
 	if listenAddr == "" {
 		listenAddr = "0.0.0.0"
@@ -373,12 +395,15 @@ Loop:
 		}
 	}
 
+	managedFenceStop := writers.Managed() && !writers.Admitted()
+	var stopUncertain bool
 	// Step 1: Gracefully shut down HTTP server (wait up to 15s for in-flight requests)
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
 
 	log.Println("Shutting down HTTP server...")
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		stopUncertain = true
 		log.Printf("HTTP server forced to shut down: %v", err)
 	} else {
 		log.Println("HTTP server stopped cleanly.")
@@ -401,6 +426,9 @@ Loop:
 	if workerLife.Drain != nil {
 		workerCtx, cancelWorkers := context.WithTimeout(context.Background(), 30*time.Second)
 		workerLife.Drain(workerCtx)
+		if workerCtx.Err() != nil {
+			stopUncertain = true
+		}
 		cancelWorkers()
 	}
 	cancelApp()
@@ -408,9 +436,15 @@ Loop:
 
 	// Step 3: Wait for Telegram client to finish (with timeout)
 	select {
-	case <-tgErrCh:
-		log.Println("Telegram client stopped.")
+	case err := <-tgErrCh:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			stopUncertain = true
+			log.Println("Telegram client exited with an unverified stop.")
+		} else {
+			log.Println("Telegram client stopped.")
+		}
 	case <-time.After(10 * time.Second):
+		stopUncertain = true
 		log.Println("Telegram client did not stop in time; forcing exit.")
 	}
 
@@ -424,13 +458,32 @@ Loop:
 		}
 		waitCancel()
 	}
+	// An admitted updater stop must join actual Telegram client loops, not
+	// merely the wrapper Run, before reporting a clean process exit.
+	if writers.Managed() {
+		deadline := time.Now().Add(30 * time.Second)
+		for !writers.RuntimeIdle() && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !writers.RuntimeIdle() {
+			log.Println("Telegram session runtime shutdown pending; manual recovery required.")
+			os.Exit(2)
+		}
+	}
 	// Step 4: Close database connection safely
 	if err := database.CloseDB(); err != nil {
+		stopUncertain = true
 		log.Printf("Error closing database: %v", err)
 	} else {
 		log.Println("Database closed cleanly.")
 	}
 
+	// A host may accept a managed updater stop only when every component
+	// joined and the DB closed cleanly. Uncertain completion forbids snapshot.
+	if managedFenceStop && stopUncertain {
+		log.Println("Managed shutdown could not be verified; refuse clean exit.")
+		os.Exit(2)
+	}
 	log.Println("Drive shut down successfully.")
 	if shouldRestart {
 		executeRestart()
@@ -549,6 +602,11 @@ func startSessionCleanupTask() {
 		defer ticker.Stop()
 		// Run once on boot to catch anything left over from the previous run.
 		runOnce := func() {
+			done, ok := writers.Acquire(writers.Maintenance)
+			if !ok {
+				return
+			}
+			defer done()
 			if s, sh := database.CleanupExpiredSessions(); s > 0 || sh > 0 {
 				log.Printf("[Sessions] cleaned %d expired session(s), %d expired share session(s)", s, sh)
 			}
@@ -570,35 +628,42 @@ func startCleanupTask(cfg *config.Config) {
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
 		for range ticker.C {
-			now := time.Now()
-			filepath.WalkDir(cfg.TempDir, func(path string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				info, err := d.Info()
-				if err != nil {
-					return nil
-				}
-				if now.Sub(info.ModTime()) > 24*time.Hour {
-					if idx := strings.Index(filepath.Base(path), "_"); idx != -1 {
-						held, e := database.MigrationUploadProtected(filepath.Base(path)[:idx])
-						if e != nil || held {
-							return nil
-						}
-					}
-					if err := os.Remove(path); err != nil {
+			done, ok := writers.Acquire(writers.Maintenance)
+			if !ok {
+				continue
+			}
+			func() {
+				defer done()
+				now := time.Now()
+				filepath.WalkDir(cfg.TempDir, func(path string, d os.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
 						return nil
 					}
-					// Extract taskId from filename (taskId_filename)
-					filename := filepath.Base(path)
-					if idx := strings.Index(filename, "_"); idx != -1 {
-						taskId := filename[:idx]
-						database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskId)
-						database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskId)
+					info, err := d.Info()
+					if err != nil {
+						return nil
 					}
-				}
-				return nil
-			})
+					if now.Sub(info.ModTime()) > 24*time.Hour {
+						if idx := strings.Index(filepath.Base(path), "_"); idx != -1 {
+							held, e := database.MigrationUploadProtected(filepath.Base(path)[:idx])
+							if e != nil || held {
+								return nil
+							}
+						}
+						if err := os.Remove(path); err != nil {
+							return nil
+						}
+						// Extract taskId from filename (taskId_filename)
+						filename := filepath.Base(path)
+						if idx := strings.Index(filename, "_"); idx != -1 {
+							taskId := filename[:idx]
+							database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskId)
+							database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskId)
+						}
+					}
+					return nil
+				})
+			}()
 		}
 	}()
 }
@@ -608,35 +673,42 @@ func startTrashCleanupTask(cfg *config.Config) {
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
-			var files []database.File
-			if err := database.RODB.Select(&files, "SELECT * FROM files WHERE deleted_at IS NOT NULL AND deleted_at < ?", time.Now().AddDate(0, 0, -30)); err != nil {
-				log.Print("[Trash] lookup failed")
+			done, ok := writers.Acquire(writers.Maintenance)
+			if !ok {
 				continue
 			}
-			for _, item := range files {
-				ids := []int{item.ID}
-				if item.IsFolder {
-					children, e := database.FolderDescendantIDs(item.Owner, database.JoinPath(item.Path, item.Filename))
+			func() {
+				defer done()
+				var files []database.File
+				if err := database.RODB.Select(&files, "SELECT * FROM files WHERE deleted_at IS NOT NULL AND deleted_at < ?", time.Now().AddDate(0, 0, -30)); err != nil {
+					log.Print("[Trash] lookup failed")
+					return
+				}
+				for _, item := range files {
+					ids := []int{item.ID}
+					if item.IsFolder {
+						children, e := database.FolderDescendantIDs(item.Owner, database.JoinPath(item.Path, item.Filename))
+						if e != nil {
+							continue
+						}
+						ids = append(ids, children...)
+					}
+					result, e := database.DeleteOwnedFileIDs(ids, item.Owner, true)
 					if e != nil {
+						log.Print("[Trash] retained items pending review or failed transaction")
 						continue
 					}
-					ids = append(ids, children...)
-				}
-				result, e := database.DeleteOwnedFileIDs(ids, item.Owner, true)
-				if e != nil {
-					log.Print("[Trash] retained items pending review or failed transaction")
-					continue
-				}
-				for _, p := range result.Thumbnails {
-					if database.ThumbnailStillUnreferenced(p) {
-						_ = os.Remove(p)
+					for _, p := range result.Thumbnails {
+						if database.ThumbnailStillUnreferenced(p) {
+							_ = os.Remove(p)
+						}
 					}
+					if ids := database.FilterCommittedMessages(result.Messages); len(ids) > 0 {
+						_ = tgclient.DeleteMessages(context.Background(), cfg, ids)
+					}
+					log.Print("[Trash] committed permanent deletion")
 				}
-				if ids := database.FilterCommittedMessages(result.Messages); len(ids) > 0 {
-					_ = tgclient.DeleteMessages(context.Background(), cfg, ids)
-				}
-				log.Print("[Trash] committed permanent deletion")
-			}
+			}()
 		}
 	}()
 }

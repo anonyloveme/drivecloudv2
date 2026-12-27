@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"telecloud/writers"
 	"time"
 
 	"github.com/gotd/td/telegram/message"
@@ -266,7 +267,9 @@ func PromoteStagedClients(ctx context.Context, cfg *config.Config) error {
 		}
 		ready := make(chan error, 1)
 		stageState.bots.Add(1)
+		botFinished := writers.RuntimeSession()
 		go func() {
+			defer botFinished()
 			defer stageState.bots.Done()
 			e := bot.Client.Run(botCtx, func(c context.Context) error {
 				if _, e := bot.Client.Auth().Bot(c, bot.Token); e != nil {

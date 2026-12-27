@@ -32,7 +32,7 @@ func TestStageGuardActualUnixPeerRootOnly(t *testing.T) {
 	select {
 	case v := <-accepted:
 		defer v.Close()
-		if rootPeer(v) != (os.Geteuid() == 0) {
+		if rootPeer(v) != (os.Geteuid() == 0 && os.Getegid() == 0) {
 			t.Fatal("peer credential mismatch")
 		}
 	case <-time.After(time.Second):

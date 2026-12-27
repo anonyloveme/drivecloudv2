@@ -30,6 +30,7 @@ import BotPoolSection from '../components/BotPoolSection.vue'
 import BackupSection from '../components/BackupSection.vue'
 import PasskeysSection from '../components/PasskeysSection.vue'
 import TelegramSection from '../components/TelegramSection.vue'
+import UpdateSection from '../components/UpdateSection.vue'
 import GDriveSection from '../components/GDriveSection.vue'
 import PageHero from '@/shared/components/PageHero.vue'
 import MigrationReviewNotice from '../components/MigrationReviewNotice.vue'
@@ -88,6 +89,7 @@ type TabKey =
   | 'bot-pool'
   | 'gdrive'
   | 'backup'
+  | 'system-update'
   | 'passkeys'
 
 interface Tab {
@@ -105,6 +107,7 @@ const tabs: Tab[] = [
   { key: 'upload-api', label: 'upload_api', icon: HardDrive, adminOnly: true },
   { key: 'gdrive', label: 'gdrive.title', icon: Cloud, adminOnly: true },
   { key: 'bot-pool', label: 'bot_user_settings_title', icon: Bot, adminOnly: false },
+  { key: 'system-update', label: 'system_update_title', icon: Settings, adminOnly: true },
   { key: 'backup', label: 'backup_and_security', icon: Database, adminOnly: true },
   { key: 'passkeys', label: 'passkeys', icon: Key, adminOnly: false },
 ]
@@ -203,6 +206,7 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
             </div>
           </div>
 
+          <UpdateSection v-if="activeTab === 'system-update' && isAdmin === true" />
           <AccountSection v-if="activeTab === 'account'" />
           <TelegramSection v-if="activeTab === 'telegram'" />
           <WebDAVSection

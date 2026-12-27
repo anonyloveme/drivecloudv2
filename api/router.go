@@ -36,9 +36,10 @@ func serveIndex(c *gin.Context) {
 
 type WorkerLifecycleOptions struct{ Defer bool }
 type WorkerLifecycle struct {
-	Activate func(context.Context) error
-	Drain    func(context.Context)
-	Parked   func() bool
+	Activate      func(context.Context) error
+	Drain         func(context.Context)
+	Parked        func() bool
+	IdleForUpdate func() bool
 }
 
 // Compatibility wrapper preserves existing ordinary callers.
@@ -67,7 +68,7 @@ func SetupRouterWithWorkerLifecycle(cfg *config.Config, distFS fs.FS, legacyFS f
 	r.SetHTMLTemplate(tmpl)
 
 	h := NewHandlerWithWorkerMode(cfg, distFS, startTG, restartApp, opts.Defer)
-	lifecycle := WorkerLifecycle{Activate: h.ActivateIsolatedWorker, Drain: h.DrainIsolatedWorker, Parked: h.IsolatedWorkerParked}
+	lifecycle := WorkerLifecycle{Activate: h.ActivateIsolatedWorker, Drain: h.DrainIsolatedWorker, Parked: h.IsolatedWorkerParked, IdleForUpdate: h.IsolatedWorkerIdleForUpdate}
 
 	r.Use(securityHeadersMiddleware())
 	r.Use(gzipMiddleware())
@@ -279,6 +280,7 @@ func SetupRouterWithWorkerLifecycle(cfg *config.Config, distFS fs.FS, legacyFS f
 		api.POST("/settings/child-s3", h.handlePostChildS3)
 		api.GET("/settings/user", h.handleGetUserSettings)
 		api.GET("/settings/admin", h.handleGetAdminSettings)
+		registerUpdateRoutes(api)
 		api.GET("/settings/migration-status", h.handleGetMigrationStatus)
 		api.GET("/settings/bot-user", h.handleGetBotUserSettings)
 		api.POST("/settings/bot-user", h.handlePostBotUserSettings)

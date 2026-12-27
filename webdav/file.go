@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"telecloud/writers"
 	"time"
 
 	"mime"
@@ -202,8 +203,13 @@ func (w *fileWriter) Close() error {
 		w.file.Close()
 		w.file = nil
 
-		// Push to Telegram in background
+		// Parent WebDAV request holds lease until Close returns.
+		child, finish, ok := writers.Fork(w.ctx, writers.Upload)
+		if !ok {
+			return writers.ErrFenced
+		}
 		go func() {
+			defer finish()
 			defer os.Remove(w.tempPath)
 
 			// Detect MIME type from extension
@@ -212,7 +218,7 @@ func (w *fileWriter) Close() error {
 				mimeType = "application/octet-stream"
 			}
 
-			tgclient.ProcessCompleteUpload(context.Background(), w.tempPath, w.filename, w.dir, mimeType, w.taskID, w.cfg, w.overwrite, w.owner)
+			tgclient.ProcessCompleteUpload(child, w.tempPath, w.filename, w.dir, mimeType, w.taskID, w.cfg, w.overwrite, w.owner)
 		}()
 	}
 	return nil
