@@ -47,7 +47,7 @@ func fixture(t *testing.T) *runtimeFixture {
 			t.Fatal()
 		}
 	}
-	f.c = dcInspect{ID: f.p.CID, Name: f.p.Name, Image: f.p.Image, Path: "/app/telecloud", State: dcState{Status: "running", Running: true, Pid: 276, StartedAt: "2026-01-01T00:00:00Z"}, Config: json.RawMessage(`{"User":"65532:65532","WorkingDir":"/app"}`), HostConfig: json.RawMessage(`{"ReadonlyRootfs":true,"NetworkMode":"drivecloud-v2-app","CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"RestartPolicy":{"Name":"no"}}`), Mounts: []dcMount{{"bind", f.p.Data, "/app/data", "rprivate", true}}}
+	f.c = dcInspect{ID: f.p.CID, Name: f.p.Name, Image: f.p.Image, Path: "/app/telecloud", State: dcState{Status: "running", Running: true, Pid: 276, StartedAt: "2026-01-01T00:00:00Z"}, Config: json.RawMessage(`{"User":"65532:65532","WorkingDir":"/app"}`), HostConfig: json.RawMessage(`{"OomKillDisable":false,"ReadonlyRootfs":true,"NetworkMode":"drivecloud-v2-app","CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"RestartPolicy":{"Name":"no"}}`), Mounts: []dcMount{{"bind", f.p.Data, "/app/data", "rprivate", true}}}
 	f.p.SpecSHA, _ = f.c.digest()
 	f.sv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

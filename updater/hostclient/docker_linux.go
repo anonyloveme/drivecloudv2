@@ -179,9 +179,34 @@ func (c dcInspect) digest() (string, error) {
 		return "", e
 	}
 	b, e := normalized(c.HostConfig)
-	if e != nil {
-		return "", e
+	if e != nil || !workerUnambiguous(c.HostConfig) {
+		return "", ErrRuntime
 	}
+	// Moby 29.4.3 adapts the absent OOM-disable pointer to false at
+	// create, then ContainerStart revalidates resources and clears it to
+	// null on cgroup v2 (where disabling OOM killing is unsupported).
+	// These two explicit encodings both retain OOM killing. Never accept
+	// true, a missing field, another type or duplicate case/key.
+	host, ok := b.(map[string]any)
+	if !ok {
+		return "", ErrRuntime
+	}
+	value, present := host["OomKillDisable"]
+	if !present {
+		return "", ErrRuntime
+	}
+	switch disable := value.(type) {
+	case nil:
+	case bool:
+		if disable {
+			return "", ErrRuntime
+		}
+	default:
+		return "", ErrRuntime
+	}
+	// Canonical representation of "not disabled" only. Every other
+	// resource/security field remains part of the exact host-config pin.
+	host["OomKillDisable"] = false
 	// Docker 29.4 and earlier expose mount points from a map in inspect.
 	// Canonicalize only the outer observation of a unique, non-overlapping
 	// destination set. Neither the actual configured mount order nor any

@@ -93,6 +93,12 @@ func mockInspectCandidate(p *CandidatePlan) dcInspect {
 	raw, _ := p.body()
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
+	var host map[string]any
+	_ = json.Unmarshal(fields["HostConfig"], &host)
+	// Real Docker inspect supplies the default false pointer even though
+	// the create recipe has no explicit OOM-disable request.
+	host["OomKillDisable"] = false
+	fields["HostConfig"], _ = json.Marshal(host)
 	c := dcInspect{ID: strings.Repeat("f", 64), Name: "/" + p.name(), Image: p.Image, Path: "/app/telecloud", Args: p.args(), Config: raw, HostConfig: fields["HostConfig"], State: dcState{Status: "created"}}
 	for _, m := range p.mounts() {
 		c.Mounts = append(c.Mounts, dcMount{Type: "bind", Source: m.Source, Destination: m.Target, RW: !m.ReadOnly, Propagation: "rprivate"})
