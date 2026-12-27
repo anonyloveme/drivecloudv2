@@ -15,15 +15,17 @@ Release, feed publication, and the actual deployed release are distinct.
   runtime version stamp. The four new workflows dispatch only from that ref.
   The candidate workflow checks out the selected 40-hex runtime commit and
   proves it belongs to master. Publication never uses old main/v* workflow.
-- Keep current default branch `main` unchanged unless owner explicitly asks to
-  change it. GitHub dispatch requires workflow registration on the default
-  branch; separately review and add ONLY the inert files under
-  `docs/default-main-workflow-registration/` at matching workflow filenames
-  on main. They intentionally cannot build, sign or publish. The executable
-  versions are on the protected control branch; select that branch in Actions
-  UI or via `gh workflow run ... --ref drivecloud-release-control`.
-  Review existing legacy main push workflow before registering stubs; do not
-  push a v* tag or inadvertently publish anything. This setup is not automatic.
+- The owner explicitly selected `master` as the default branch; the old
+  `main` branch is retired. GitHub dispatch requires workflow registration on
+  the default branch. Keep ONLY the inert files under the existing directory
+  `docs/default-main-workflow-registration/` (historical path name) at matching
+  workflow filenames on master. They intentionally cannot build, sign or
+  publish. The executable versions are on the protected control branch; select
+  that branch in Actions UI or via
+  `gh workflow run ... --ref drivecloud-release-control`.
+  Do not recreate main, activate the legacy main/v* release path, push a v* tag,
+  or inadvertently publish anything. Verify default branch and the exact
+  inert and executable workflow contents before dispatch.
 - Before key creation, the owner separately configures:
   1. Rulesets/branch protection: master changes by reviewed PR; no force push
      or delete; trusted control ref only owner-reviewed changes, block direct
