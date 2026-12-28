@@ -1,0 +1,25 @@
+name: ARM64 native boundary preflight
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: drivecloud-native-boundary-preflight
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'anonyloveme/drivecloudv2' && github.ref == 'refs/heads/master' && github.actor == 'anonyloveme' && github.triggering_actor == 'anonyloveme' && toJSON(github.event.repository.private) == 'false' && github.run_attempt == 1
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: Check the disposable system boundary
+        shell: bash
+        env:
+          EXPECTED: 0f317e780231e97912f7b481532b69fd06fad8d2a5cbeb0955dccdaf2064d380
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          P=$(mktemp -d "$RUNNER_TEMP/dc-native.XXXXXXXX")
+          curl --fail --silent --show-error --proto '=https' "https://raw.githubusercontent.com/anonyloveme/drivecloudv2/$GITHUB_SHA/scripts/qa/native-boundary.sh" -o "$P/native-boundary.sh"
+          printf '%s  %s\n' "$EXPECTED" "$P/native-boundary.sh" | sha256sum -c --status
+          sudo -n env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C /bin/bash "$P/native-boundary.sh" hosted-public-manual-arm64
