@@ -14,7 +14,7 @@ jobs:
       - name: Check the disposable system boundary
         shell: bash
         env:
-          EXPECTED: 0f317e780231e97912f7b481532b69fd06fad8d2a5cbeb0955dccdaf2064d380
+          EXPECTED: 0030b03af958971bc6531df4075b52e7f47f80befc4f1c97b8fba5db410df357
         run: |
           set -euo pipefail
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == ARM64 ]]

@@ -86,10 +86,12 @@ stage=private-boundary
 inner /bin/sh -ec 'test "$(cat /proc/1/comm)" = systemd; test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs; r4=$(ip -4 route show default); r6=$(ip -6 route show default); test -z "$r4"; test -z "$r6"; set -- /sys/class/net/*; test "$#" -eq 1; test "$1" = /sys/class/net/lo; test ! -e /dev/loop-control'
 stage=loop
 inner /bin/sh -ec 'mkdir -p /mnt/dc-proof; mount -o nodev,nosuid "$1" /mnt/dc-proof; test "$(findmnt -n -o FSTYPE --target /mnt/dc-proof)" = ext4; printf test >/mnt/dc-proof/probe; sync; umount /mnt/dc-proof' sh "$L"
-stage=inner-docker
+stage=inner-docker-start
 inner systemctl start docker.service
+stage=inner-docker-api
 inner /bin/sh -ec 'test "$(docker version --format "{{.Server.Version}}/{{.Server.APIVersion}}")" = 29.4.3/1.54; total=$(dpkg-query -W -f="\${Version}" containerd.io); case "$total" in 2.2.6|2.2.6-*) ;; *) exit 1;; esac; test -S /run/docker.sock'
 # SO_PEERCRED on a systemd-activated listener may legitimately identify inner PID 1.
+stage=inner-docker-peer
 inner python3 -c 'import socket,struct; s=socket.socket(socket.AF_UNIX);s.connect("/run/docker.sock");p,u,g=struct.unpack("3i",s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12));assert u==0 and (p==1 or open(f"/proc/{p}/comm").read().strip()=="dockerd");s.close()'
 if [[ -S /run/docker.sock ]];then [[ $(stat -Lc '%d:%i' /run/docker.sock) != $(stat -Lc '%d:%i' "/proc/$P/root/run/docker.sock") ]];fi
 stage=inner-container
