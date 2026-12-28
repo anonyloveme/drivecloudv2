@@ -218,7 +218,7 @@ def public_download(r,name,size,hash_,path):
                 require(attempt==0)
                 loc=response.getheader("Location");require(bool(loc))
                 u=urllib.parse.urlsplit(loc)
-                require(u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.port in (None,443) and u.username is None and u.password is None and not u.fragment and u.path.startswith("/github-production-release-asset-"))
+                require(u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.port in (None,443) and u.username is None and u.password is None and not u.fragment and re.fullmatch(r"/github-production-release-asset(?:-[0-9a-f]{6})?/1268922709/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",u.path) is not None)
                 host=u.hostname;route=u.path+("?" + u.query if u.query else "")
                 continue
             require(response.status==200)
