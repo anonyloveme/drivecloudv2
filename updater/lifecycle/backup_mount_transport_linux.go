@@ -47,7 +47,7 @@ func backupMountRequestOK(r backupMountTransportRequest, now int64) bool {
 	}
 	switch r.Request.Kind {
 	case b.HostMountVisibility:
-		return r.Binding.Phase == string(tx.Accepted) || r.Binding.Phase == string(tx.Preparing)
+		return r.Binding.Phase == string(tx.Preparing)
 	case b.HostMountCarry:
 		return r.Binding.Phase == string(tx.Preparing)
 	case b.HostMountStage:
@@ -246,6 +246,16 @@ func MountTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) er
 	return nil
 }
 
+// stageGrantMatches independently binds the protected stock runtime intent to
+// the exact grant's old data directory. The helper does not read data contents.
+func stageGrantMatches(intent hc.RuntimeIntent, grant b.Provision) bool {
+	d := intent.Old.Data
+	return intent.Next.Valid() && grant.Target == intent.Next &&
+		filepath.IsAbs(d.Path) && filepath.Clean(d.Path) == d.Path &&
+		d.Path != "/" && d.Dev != 0 && d.Ino != 0 &&
+		grant.DBPath == d.Path && grant.DBDev == d.Dev && grant.DBInode == d.Ino
+}
+
 // Independently resolve stock signed target and protected pool/carry grants.
 func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMountRequest) (b.Selection, *b.HostMountCarryAuthority, error) {
 	var no b.Selection
@@ -261,16 +271,23 @@ func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMount
 	if e != nil || !on {
 		return no, nil, errProof
 	}
+	var intent hc.RuntimeIntent
 	if req.Kind == b.HostMountStage {
 		raw, e := readFirstBProtected(filepath.Join(varRoot, "jobs", req.Job, "runtime-intent.json"), 65536)
-		var v hc.RuntimeIntent
-		if e != nil || up.CanonicalDecode(raw, &v) != nil || v.Job != req.Job || v.Next != s.Job.Next || v.Old.Identity != s.Job.Old || v.Artifact.Transaction != req.Job || v.Artifact.SHA256 != req.Target.ArtifactSHA256 {
+		if e != nil || up.CanonicalDecode(raw, &intent) != nil || intent.Job != req.Job || intent.Next != s.Job.Next || intent.Old.Identity != s.Job.Old || intent.Artifact.Transaction != req.Job || intent.Artifact.SHA256 != req.Target.ArtifactSHA256 {
 			return no, nil, errProof
 		}
 	}
 	if s.Installed == ext.Base {
 		if req.Target != ext.FirstB || req.Kind == b.HostMountCarry {
 			return no, nil, errProof
+		}
+		if req.Kind == b.HostMountStage {
+			raw, err := readFirstBRoot(filepath.Join(varRoot, "backup-v2", "reserved", req.Target.ManifestSHA256, "provision.json"), cap.ProvisionSHA, 8192)
+			var grant b.Provision
+			if err != nil || up.CanonicalDecode(raw, &grant) != nil || !stageGrantMatches(intent, grant) {
+				return no, nil, errProof
+			}
 		}
 		return b.Selection{Target: req.Target, ProvisionSHA: cap.ProvisionSHA}, nil, nil
 	}
@@ -330,6 +347,9 @@ func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMount
 	raw, e = readFirstBProtected(filepath.Join(dir, "provision.json"), 8192)
 	var grant b.Provision
 	if e != nil || up.CanonicalDecode(raw, &grant) != nil || grant.Target != req.Target || grant.StageDev != carry.Source.Dev || grant.StageInode != carry.Source.Ino || grant.CapacityBytes != carry.Source.Capacity || grant.DBPath != carry.Facts.Current.Data.Path || grant.DBDev != carry.Facts.Current.Data.Dev || grant.DBInode != carry.Facts.Current.Data.Ino || grant.DBMaxBytes != pool.DBMax || grant.ChunkBytes != pool.Chunk || grant.WALReserveBytes != pool.WALReserve || grant.NamespaceDev != pool.NSDev || grant.NamespaceInode != pool.NSIno {
+		return no, nil, errProof
+	}
+	if req.Kind == b.HostMountStage && !stageGrantMatches(intent, grant) {
 		return no, nil, errProof
 	}
 	return b.Selection{Target: req.Target, ProvisionSHA: digestFirstB(raw)}, nil, nil

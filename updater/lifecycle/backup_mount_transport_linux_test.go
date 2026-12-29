@@ -7,6 +7,7 @@ import (
 	"strings"
 	up "telecloud/updater"
 	b "telecloud/updater/backuparm"
+	hc "telecloud/updater/hostclient"
 	tx "telecloud/updater/transaction"
 	"testing"
 )
@@ -20,6 +21,11 @@ func TestBackupMountTransportActions(t *testing.T) {
 	if !backupMountRequestOK(r, 101) {
 		t.Fatal("visibility")
 	}
+	r.Binding.Phase = string(tx.Accepted)
+	if backupMountRequestOK(r, 101) {
+		t.Fatal("visibility before Preparing")
+	}
+	r.Binding.Phase = string(tx.Preparing)
 	r.Request.Kind = b.HostMountCarry
 	if !backupMountRequestOK(r, 101) {
 		t.Fatal("carry")
@@ -45,5 +51,29 @@ func TestBackupMountTransportActions(t *testing.T) {
 	var got backupMountTransportRequest
 	if up.CanonicalDecode(raw, &got) == nil {
 		t.Fatal("unknown path field")
+	}
+}
+
+func TestStageGrantBindsRuntimeIntentData(t *testing.T) {
+	h := strings.Repeat("a", 64)
+	target := tx.Identity{Sequence: 8, Version: "2.0.8", Commit: strings.Repeat("c", 40), Schema: 1, ManifestSHA256: h, ArtifactSHA256: h, ArtifactBytes: 1024}
+	intent := hc.RuntimeIntent{Next: target, Old: hc.RuntimeBinding{Data: hc.DirPin{Path: "/var/lib/example/data", Dev: 11, Ino: 12}}}
+	base := b.Provision{Target: target, DBPath: "/var/lib/example/data", DBDev: 11, DBInode: 12}
+	if !stageGrantMatches(intent, base) {
+		t.Fatal("matching protected identity rejected")
+	}
+	for name, change := range map[string]func(*b.Provision){
+		"path":   func(g *b.Provision) { g.DBPath += "-other" },
+		"device": func(g *b.Provision) { g.DBDev++ },
+		"inode":  func(g *b.Provision) { g.DBInode++ },
+		"target": func(g *b.Provision) { g.Target.Version = "2.0.9" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := base
+			change(&g)
+			if stageGrantMatches(intent, g) {
+				t.Fatal("mismatched grant accepted")
+			}
+		})
 	}
 }
