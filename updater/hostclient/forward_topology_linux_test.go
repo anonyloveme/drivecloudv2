@@ -53,3 +53,28 @@ func TestForwardTopologyRejectsUnboundProof(t *testing.T) {
 		t.Fatal("invalid peer proof accepted")
 	}
 }
+
+func TestForwardTopologyRestartingNoInit(t *testing.T) {
+	good := dcState{Status: "restarting", Running: true, Restarting: true, Pid: 0, StartedAt: "old", FinishedAt: "finished"}
+	if !restartingWithoutInit("restarting", good) {
+		t.Fatal("stock restarting shape with no live init rejected")
+	}
+	fresh := good
+	fresh.Pid = 27
+	if restartingWithoutInit("restarting", fresh) {
+		t.Fatal("live init skipped")
+	}
+	fresh = good
+	fresh.Restarting = false
+	if restartingWithoutInit("restarting", fresh) {
+		t.Fatal("unexpected detached shape accepted")
+	}
+	fresh = good
+	fresh.Dead = true
+	if restartingWithoutInit("restarting", fresh) {
+		t.Fatal("dead transition accepted")
+	}
+	if restartingWithoutInit("running", good) {
+		t.Fatal("mismatched list state accepted")
+	}
+}
