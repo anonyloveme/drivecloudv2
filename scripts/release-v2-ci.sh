@@ -49,6 +49,11 @@ python3 scripts/release-verify-legacy.py
 go test -mod=readonly ./... -count=1
 go vet -mod=readonly ./...
 test -z "$(git -C "$repo_real" status --porcelain --untracked-files=normal)"
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version -X main.commit=$commit -X main.date=$date_utc" -o "$out/drivecloud-v2-linux-arm64" .
+# Build the host package from the very same reviewed source. Its non-loadable
+# ELF section is included in the ONLY signed product artifact, before hashing.
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w" -o "$stage/stock-supervisor" ./cmd/drivecloud-update-supervisor
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version -X main.commit=$commit -X main.date=$date_utc" -o "$stage/product-elf" .
+go run -mod=readonly ./cmd/drivecloud-hostpack pack "$stage/product-elf" "$stage/stock-supervisor" packaging/updater "$version" "$commit" "$out/drivecloud-v2-linux-arm64"
+chmod 0755 "$out/drivecloud-v2-linux-arm64"
 (cd "$out" && sha256sum drivecloud-v2-linux-arm64 > SHA256SUMS && wc -c drivecloud-v2-linux-arm64 > SIZE)
 printf 'Build complete. Before signing: native ARM64 run (-version), test the deployed UI, data and the real updater on an isolated Docker host. No release has been published.\n'

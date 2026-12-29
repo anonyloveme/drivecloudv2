@@ -121,11 +121,11 @@ func New(c context.Context, st *tx.DiskStore) (admission.Config, *hc.HostDriver,
 			return direct, nil
 		}
 		var initial hc.RuntimeBinding
-		if i.Sequence == 1 {
-			g, e := genesis()
-			if e != nil || g.Identity != i {
-				return hc.RuntimeBinding{}, errProof
-			}
+		g, first, e := installedGenesis(i)
+		if e != nil {
+			return hc.RuntimeBinding{}, errProof
+		}
+		if first {
 			initial = g.Runtime
 		} else {
 			var e error

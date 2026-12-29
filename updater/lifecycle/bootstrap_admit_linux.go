@@ -29,7 +29,8 @@ func AdmitGenesis(ctx context.Context, st *tx.DiskStore, i tx.Identity, job stri
 	b := hc.WorkerBarrier{Docker: d, Paths: p.WorkerPaths, Pins: p.WorkerPins}
 	gate := func(c context.Context, id, target string) error {
 		s, e := st.Load()
-		if c.Err() != nil || e != nil || !p.unchanged() || s.Revision != 1 || s.Job != nil || s.Installed != i || s.Highest != i || i.Sequence != 1 || i.Version != "2.0.0" || id != job || target != i.ArtifactSHA256 {
+		_, first, ge := installedGenesis(i)
+		if ge != nil || !first || c.Err() != nil || e != nil || !p.unchanged() || s.Revision != 1 || s.Job != nil || s.Installed != i || s.Highest != i || id != job || target != i.ArtifactSHA256 {
 			return errProof
 		}
 		return nil
@@ -45,7 +46,13 @@ func AdmitGenesis(ctx context.Context, st *tx.DiskStore, i tx.Identity, job stri
 	// exact socket/worker/chain and HTML before the first admission and issuing any grant.
 	prove := func(c context.Context) (hc.PrivateAdmission, error) {
 		var bad hc.PrivateAdmission
-		if gate(c, job, i.ArtifactSHA256) != nil || d.ProveGenesisUpdater(c, g.Runtime, p.Origin) != nil || b.Preflight(c) != nil {
+		peerProof := func() error {
+			if g.Format == 2 && g.Enrollment != nil {
+				return d.ProveForwardGenesisUpdater(c, g.Runtime, p.Origin, *g.Enrollment)
+			}
+			return d.ProveGenesisUpdater(c, g.Runtime, p.Origin)
+		}
+		if gate(c, job, i.ArtifactSHA256) != nil || peerProof() != nil || b.Preflight(c) != nil {
 			return bad, errProof
 		}
 		cur, e := anchored(c, d, i)

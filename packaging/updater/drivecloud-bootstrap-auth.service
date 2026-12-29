@@ -1,0 +1,28 @@
+[Unit]
+Description=DriveCloud first-party private enrollment proof (no browser credentials)
+Requires=drivecloud-bootstrap-auth.socket
+After=docker.service
+ConditionPathExists=/etc/drivecloud-updater/forward-enrollment-context.sha256
+ConditionPathExists=!/etc/drivecloud-updater/bootstrap-forward-receipt.json
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/libexec/drivecloud-update-supervisor forward-enroll-serve
+NoNewPrivileges=yes
+Restart=no
+TimeoutStopSec=5
+RuntimeMaxSec=300
+KillMode=control-group
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/drivecloud-bootstrap-auth
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+UMask=0077

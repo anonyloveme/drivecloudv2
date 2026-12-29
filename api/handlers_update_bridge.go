@@ -138,6 +138,7 @@ type updateHTTP struct {
 func registerUpdateRoutes(g *gin.RouterGroup) {
 	u := updateHTTP{Origin: func() string { return os.Getenv(updateWebOriginEnv) }, Check: activeUpdateAdmin, Dial: updatebridge.DialRoot}
 	u.routes(g)
+	registerBootstrapRoutes(g)
 }
 func (u updateHTTP) routes(g *gin.RouterGroup) {
 	g.GET("/update/status", u.route("status"))
@@ -149,6 +150,10 @@ func (u updateHTTP) route(command string) gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store, private")
 		c.Header("X-Content-Type-Options", "nosniff")
 		fail := func(status int, code string) { c.JSON(status, gin.H{"error": code}) }
+		if bootstrapPrivate(c.Request) {
+			fail(503, "update_not_provisioned")
+			return
+		}
 		token, ok := updateAdmin(c, u.Check)
 		if !ok {
 			fail(403, "update_admin_session_required")

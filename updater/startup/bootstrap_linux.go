@@ -193,6 +193,9 @@ func Bootstrap(ctx context.Context, fp, manifestSHA string, prove func(context.C
 		os.Getenv("LISTEN_PID") != "" || os.Getenv("LISTEN_FDS") != "" || os.Getenv("LISTEN_FDNAMES") != "" {
 		return errStartup
 	}
+	if !forwardAbsent() {
+		return errStartup
+	}
 	p, env, e := pins()
 	if e != nil {
 		return errStartup
@@ -256,6 +259,10 @@ func Open() (p up.Policy, store *tx.DiskStore, st tx.State, err error) {
 	p, env, e := pins()
 	if e != nil {
 		return p, nil, st, errStartup
+	}
+	if !forwardAbsent() {
+		store, st, err = openForward(p, env)
+		return p, store, st, err
 	}
 	store, st, err = openState(fixedLayout(), p, env)
 	return p, store, st, err

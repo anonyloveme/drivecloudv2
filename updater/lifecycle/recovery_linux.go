@@ -10,11 +10,11 @@ import (
 )
 
 func priorLogin(i tx.Identity) (string, error) {
-	if i.Sequence == 1 {
-		g, e := genesis()
-		if e != nil || g.Identity != i {
-			return "", errProof
-		}
+	g, first, e := installedGenesis(i)
+	if e != nil {
+		return "", errProof
+	}
+	if first {
 		return g.Admission.LoginSHA, nil
 	}
 	prior, e := hc.PriorRuntime(i)
@@ -41,9 +41,12 @@ func protectedRecovery(ctx context.Context, m *Manager) (Recovery, error) {
 		if _, e := priorLogin(x.Old.Identity); e != nil {
 			return errProof
 		}
-		if x.Old.Identity.Sequence == 1 {
-			g, e := genesis()
-			if e != nil || g.Runtime.Run != x.Old.Run || g.Runtime.DB != x.Old.DB || g.Runtime.Data != x.Old.Data || d.SealBootstrapSource(c, g.Prior, g.PriorVolume.Data, g.PriorVolume.DB) != nil {
+		g, first, e := installedGenesis(x.Old.Identity)
+		if e != nil {
+			return errProof
+		}
+		if first {
+			if g.Runtime.Run != x.Old.Run || g.Runtime.DB != x.Old.DB || g.Runtime.Data != x.Old.Data || d.SealBootstrapSource(c, g.Prior, g.PriorVolume.Data, g.PriorVolume.DB) != nil {
 				return errProof
 			}
 		} else {

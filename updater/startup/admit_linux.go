@@ -24,6 +24,9 @@ func Admit(ctx context.Context, fp, manifest string, admit func(context.Context,
 	if ctx == nil || ctx.Err() != nil || admit == nil {
 		return errStartup
 	}
+	if !forwardAbsent() {
+		return errStartup
+	}
 	p, raw, e := pins()
 	if e != nil {
 		return e

@@ -26,11 +26,11 @@ func (m *Manager) requireApplyRoute(ctx context.Context, old, next tx.Identity) 
 	if e != nil || s.Installed != old {
 		return true, errProof
 	}
-	if old.Sequence == 1 {
-		a, e := genesis()
-		if e != nil || a.Identity != old || old.Version != "2.0.0" {
-			return true, errProof
-		}
+	_, first, e := installedGenesis(old)
+	if e != nil {
+		return true, errProof
+	}
+	if first {
 		return false, nil
 	}
 	x, p, o, rr, _, e := m.H.CompletedHistory(st, old)

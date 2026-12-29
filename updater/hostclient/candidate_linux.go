@@ -29,9 +29,10 @@ type CandidatePlan struct {
 	LoopbackPort uint16
 	// Operator-pinned self/egress exclusions for real private workers only.
 	DenyCIDRs, DenyHosts              string
-	PublicOrigin                      string              // exact canonical external admin origin pinned at bootstrap
-	UpdatePeerDevice, UpdatePeerInode uint64              // long-lived socket unit identity
-	Backup                            CandidateBackupCaps // zero except B, never supplied by API
+	PublicOrigin                      string                 // exact canonical external admin origin pinned at bootstrap
+	UpdatePeerDevice, UpdatePeerInode uint64                 // long-lived socket unit identity
+	Forward                           ForwardEnrollmentMount // fixed, private one-time enrollment peer only
+	Backup                            CandidateBackupCaps    // zero except B, never supplied by API
 }
 type CandidatePin struct {
 	Plan CandidatePlan
@@ -77,6 +78,9 @@ func (p CandidatePlan) mounts() []candidateMount {
 	if p.Private {
 		add("/run/drive-worker", "/run/drive-worker", true)
 		add(updatePeerSocket, updatePeerSocket, true)
+		if p.Forward.enabled() {
+			add(forwardPeerDir, forwardPeerDir, true)
+		}
 		if p.Backup.Enabled {
 			add(p.root()+"/backup-policy", "/run/drivecloud-backup-policy", true)
 			add(p.root()+"/backup-stage", "/run/drivecloud-backup-stage", false)

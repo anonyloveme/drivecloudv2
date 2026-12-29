@@ -30,7 +30,7 @@ import BotPoolSection from '../components/BotPoolSection.vue'
 import BackupSection from '../components/BackupSection.vue'
 import PasskeysSection from '../components/PasskeysSection.vue'
 import TelegramSection from '../components/TelegramSection.vue'
-import UpdateSection from '../components/UpdateSection.vue'
+import UpdateEntry from '../components/UpdateEntry.vue'
 import GDriveSection from '../components/GDriveSection.vue'
 import PageHero from '@/shared/components/PageHero.vue'
 import MigrationReviewNotice from '../components/MigrationReviewNotice.vue'
@@ -206,7 +206,7 @@ const activeTabMeta = computed(() => tabs.find((tab) => tab.key === activeTab.va
             </div>
           </div>
 
-          <UpdateSection v-if="activeTab === 'system-update' && isAdmin === true" />
+          <UpdateEntry v-if="activeTab === 'system-update' && isAdmin === true" />
           <AccountSection v-if="activeTab === 'account'" />
           <TelegramSection v-if="activeTab === 'telegram'" />
           <WebDAVSection
