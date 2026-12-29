@@ -35,10 +35,18 @@ func TestOOMDefaultRepresentation(t *testing.T) {
 			{"OomKillDisable", map[string]any{"Enabled": false}, false, false},
 			{"OomKillDisable", nil, true, false},
 			{"OomScoreAdj", -1000, false, false},
-			{"Memory", 0, false, false},
+			// The separately approved private profile is unlimited; the offline
+			// profile remains hard-limited, and neither permits a changed value.
+			{"Memory", 0, false, private},
+			{"Memory", 1, false, false},
 			{"MemorySwap", -1, false, false},
-			{"NanoCpus", 0, false, false},
+			{"MemorySwap", 0, false, private},
+			{"MemorySwap", 1, false, false},
+			{"NanoCpus", 0, false, private},
+			{"NanoCpus", 1, false, false},
 			{"PidsLimit", 0, false, false},
+			{"PidsLimit", 128, false, !private},
+			{"PidsLimit", 256, false, private},
 			{"ReadonlyRootfs", false, false, false},
 			{"Privileged", true, false, false},
 		}
