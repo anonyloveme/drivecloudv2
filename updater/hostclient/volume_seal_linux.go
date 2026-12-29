@@ -59,12 +59,38 @@ func mountPath(s string) (string, error) {
 	}
 	return s, nil
 }
+// KernelMountRoot retains a canonical nsfs network-namespace handle as an opaque
+// non-path root only for the actual kernel nsfs representation. All normal
+// mount roots keep the original absolute/path checks. No row or mount ID is
+// dropped, and projection of an opaque handle to filesystem backing is invalid.
+func KernelMountRoot(a []string) (string, error) {
+ if len(a) < 10 { return "", ErrRuntime }
+ if root, e := mountPath(a[3]); e == nil { return root, nil }
+ sep := -1
+ for i := 6; i < len(a); i++ { if a[i] == "-" { if sep != -1 { return "", ErrRuntime }; sep=i } }
+ if sep < 6 || len(a) != sep+4 || a[sep+1] != "nsfs" { return "", ErrRuntime }
+ raw := a[3]
+ if !strings.HasPrefix(raw,"net:[") || !strings.HasSuffix(raw,"]") { return "", ErrRuntime }
+ digits := raw[5:len(raw)-1]
+ n, e := strconv.ParseUint(digits,10,64)
+ if e != nil || n==0 || strconv.FormatUint(n,10) != digits { return "", ErrRuntime }
+ return raw,nil
+}
+// ObserveKernelMountKind refuses a device claimed as both a path-backed
+// filesystem and a namespace handle; metadata-only inventory remains strict.
+func ObserveKernelMountKind(kinds map[string]bool, dev, root string) error {
+ path := filepath.IsAbs(root)
+ if prior,ok:=kinds[dev]; ok && prior!=path { return ErrRuntime }
+ kinds[dev]=path
+ return nil
+}
 func liveMounts() (map[string]mountPoint, error) {
 	s, e := boundedText("/proc/self/mountinfo", 4<<20)
 	if e != nil {
 		return nil, e
 	}
 	out := map[string]mountPoint{}
+	kinds := map[string]bool{}
 	for _, l := range strings.Split(strings.TrimSuffix(s, "\n"), "\n") {
 		a := strings.Fields(l)
 		if len(a) < 10 || len(out) > 65536 {
@@ -73,7 +99,7 @@ func liveMounts() (map[string]mountPoint, error) {
 		if _, ok := out[a[0]]; ok {
 			return nil, ErrRuntime
 		}
-		root, e := mountPath(a[3])
+		root, e := KernelMountRoot(a)
 		if e != nil {
 			return nil, e
 		}
@@ -81,6 +107,7 @@ func liveMounts() (map[string]mountPoint, error) {
 		if e != nil {
 			return nil, e
 		}
+		if e := ObserveKernelMountKind(kinds, a[2], root); e != nil { return nil, e }
 		out[a[0]] = mountPoint{a[2], root, at}
 	}
 	return out, nil
@@ -112,7 +139,7 @@ func kernelPath(path string, m map[string]mountPoint) (string, string, error) {
 			}
 		}
 	}
-	if !found {
+	if !found || !filepath.IsAbs(part.root) {
 		return "", "", ErrRuntime
 	}
 	suffix, e := filepath.Rel(part.at, real)
@@ -135,9 +162,7 @@ func (d *Docker) mountAliases(ctx context.Context, b RuntimeBinding) error {
 		return e
 	}
 	raw, e = d.resolveListVolumeSources(ctx, raw)
-	if e != nil {
-		return e
-	}
+	if e != nil { return e }
 	var rows []struct {
 		ID, State string
 		Mounts    []dcMount
