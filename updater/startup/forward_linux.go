@@ -20,6 +20,7 @@ import (
 
 const (
 	ForwardPlanFile     = "/etc/drivecloud-updater/bootstrap-forward-plan.json"
+	ForwardPlanFileV2   = "/etc/drivecloud-updater/bootstrap-forward-plan-v2.json"
 	ForwardEnvelopeFile = "/etc/drivecloud-updater/bootstrap-forward-envelope.json"
 	ForwardClaim        = "/etc/drivecloud-updater/bootstrap-forward-claim.json"
 	ForwardReceipt      = "/etc/drivecloud-updater/bootstrap-forward-receipt.json"
@@ -30,8 +31,26 @@ const (
 	opConfig            = "/etc/drivecloud-bootstrap-operator"
 )
 
+// No fallback to prior context after any successor artifact exists, even malformed.
+func UseForwardPlanV2() bool {
+	for _, p := range []string{ForwardPlanFileV2, "/etc/drivecloud-updater/forward-enrollment-context-v2.json", "/etc/drivecloud-updater/forward-enrollment-context-v2.sha256", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-host-compatibility-v4.json", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-auth-socket-terminal-v2.json", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-auth-socket-renewal-v2.json"} {
+		if _, e := os.Lstat(p); !os.IsNotExist(e) {
+			return true
+		}
+	}
+	return false
+}
+func ActiveForwardPlanFile() string {
+	if UseForwardPlanV2() {
+		return ForwardPlanFileV2
+	}
+	return ForwardPlanFile
+}
 func forwardAbsent() bool {
-	for _, f := range []string{ForwardPlanFile, ForwardEnvelopeFile, ForwardClaim, ForwardReceipt, ForwardRuntimeFile, ForwardOpenIntent, ForwardOpenReceipt} {
+	if UseForwardPlanV2() {
+		return false
+	}
+	for _, f := range []string{ForwardPlanFile, ForwardPlanFileV2, ForwardEnvelopeFile, ForwardClaim, ForwardReceipt, ForwardRuntimeFile, ForwardOpenIntent, ForwardOpenReceipt} {
 		if !notExist(f) {
 			return false
 		}
@@ -118,8 +137,9 @@ func verifyPrior(q ForwardPlan) error {
 // ReadForwardPlan accepts only the fixed versioned root plan; no caller path.
 func ReadForwardPlan(planSHA string) (ForwardPlan, error) {
 	var q ForwardPlan
-	b, e := pinnedRoot(ForwardPlanFile, planSHA, 32768)
-	if e != nil || up.CanonicalDecode(b, &q) != nil || !forwardPlanValid(q) || !legacyAbsent() || verifyPrior(q) != nil {
+	active := ActiveForwardPlanFile()
+	b, e := pinnedRoot(active, planSHA, 32768)
+	if e != nil || up.CanonicalDecode(b, &q) != nil || !forwardPlanValid(q) || !legacyAbsent() || verifyPrior(q) != nil || ActiveForwardPlanFile() != active {
 		return ForwardPlan{}, errStartup
 	}
 	return q, nil

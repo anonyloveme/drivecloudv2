@@ -52,6 +52,10 @@ type EnrollmentContext struct {
 	HostCompatibilityV3SHA                                                                   string `json:"HostCompatibilityV3SHA,omitempty"`
 	SocketRenewalSHA                                                                         string `json:"SocketRenewalSHA,omitempty"`
 	TransitionPlanSHA                                                                        string `json:"TransitionPlanSHA,omitempty"`
+	HostCompatibilityV4SHA                                                                   string `json:"HostCompatibilityV4SHA,omitempty"`
+	SocketRenewalV2SHA                                                                       string `json:"SocketRenewalV2SHA,omitempty"`
+	PriorContextSHA                                                                          string `json:"PriorContextSHA,omitempty"`
+	PriorForwardPlanSHA                                                                      string `json:"PriorForwardPlanSHA,omitempty"`
 }
 
 func protected(path string, limit int64) ([]byte, error) {
@@ -108,7 +112,8 @@ func verifyIdentity(raw []byte, p up.Policy, floor up.Floor, want tx.Identity, a
 func load(now time.Time) (EnrollmentContext, ba.Plan, error) {
 	var c EnrollmentContext
 	var no ba.Plan
-	pin, e := protected(planPin, 65)
+	activePlan, activePin, successor := activeContextPaths()
+	pin, e := protected(activePin, 65)
 	if e != nil {
 		return c, no, e
 	}
@@ -116,8 +121,8 @@ func load(now time.Time) (EnrollmentContext, ba.Plan, error) {
 	if !validSHA(ps) {
 		return c, no, refusal
 	}
-	raw, e := exact(privatePlan, ps, 65536)
-	if e != nil || up.CanonicalDecode(raw, &c) != nil || !validContextFormat(c) || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
+	raw, e := exact(activePlan, ps, 65536)
+	if e != nil || up.CanonicalDecode(raw, &c) != nil || !validContextFormat(c) || successor != (c.Format == 3) || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
 		return c, no, refusal
 	}
 	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")
@@ -174,6 +179,10 @@ func load(now time.Time) (EnrollmentContext, ba.Plan, error) {
 			return c, no, refusal
 		}
 	}
+	planCheck, pinCheck, successorCheck := activeContextPaths()
+	if planCheck != activePlan || pinCheck != activePin || successorCheck != successor {
+		return c, no, refusal
+	}
 	return c, ba.Plan{BootID: c.BootID, PlanSHA: ps, RuntimeSHA: ba.RuntimeSHA(c.Runtime), ReleaseSHA: cur.ArtifactSHA256, CID: c.Runtime.Run.CID, Version: cur.Version, ExpiresUnix: c.ExpiresUnix}, nil
 }
 
@@ -195,7 +204,7 @@ func checkCurrentAt(ctx context.Context, d *hc.Docker, c EnrollmentContext, plan
 	if d.ProveSingleRuntime(ctx, hc.RuntimeIntent{Old: rt}, rt.Seen) != nil {
 		return refusal
 	}
-	if c.Format == 2 {
+	if c.Format >= 2 {
 		r, cap, e := renewedCap(c)
 		if e != nil || r.RuntimeSHA != ba.RuntimeSHA(rt) {
 			return refusal

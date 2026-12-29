@@ -71,18 +71,36 @@ func Serve(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	if c.Format == 2 {
+	if c.Format >= 2 {
 		r, _, e := renewedCap(c)
 		if e != nil || !listenerMatchesRenewal(l, r.AuthNew) {
 			return refusal
 		}
 	}
 	d, e := hc.NewDocker()
-	if e != nil || checkCurrent(ctx, d, c, p) != nil {
+	if e != nil {
 		return refusal
 	}
-	// Load only stock peer validation; no alternate verifier from operator input.
-	server, e := ba.Open(p, ba.LedgerDir(p), ba.RuntimeVerifier(d, c.Runtime))
+	if c.Format == 3 {
+		if checkCurrentServe(ctx, d, c, p) != nil {
+			return refusal
+		}
+	} else if checkCurrent(ctx, d, c, p) != nil {
+		return refusal
+	}
+	// Preserve the genuine stock peer verifier, adding a fresh, restricted
+	// topology recheck per guarded peer request only in the successor service.
+	verify := ba.RuntimeVerifier(d, c.Runtime)
+	if c.Format == 3 {
+		stock := verify
+		verify = func(peerCtx context.Context, peer ba.Peer, requestPlan ba.Plan) error {
+			if requestPlan != p || checkProtectedTopologyPeer(peerCtx, d, c, p) != nil {
+				return refusal
+			}
+			return stock(peerCtx, peer, requestPlan)
+		}
+	}
+	server, e := ba.Open(p, ba.LedgerDir(p), verify)
 	if e != nil {
 		return refusal
 	}
@@ -141,7 +159,7 @@ func Prove(ctx context.Context, q startup.ForwardPlan, receiptSHA string) error 
 	if json.Unmarshal(tb, &t) != nil || g.Format != 2 || g.Identity != q.Target || g.PriorVolume != t.PriorRuntime || g.Prior != t.PriorRuntime.Run || g.Runtime != t.TargetRuntime || g.BoundarySHA != t.BoundarySHA || g.Admission.Target != q.Target.ArtifactSHA256 || g.Admission.LoginSHA != t.LoginSHA || g.Admission.AttestationSHA != t.AttestationSHA {
 		return refusal
 	}
-	if c.Format == 2 {
+	if c.Format >= 2 {
 		_, cap, e := renewedCap(c)
 		if e != nil || g.Enrollment == nil || *g.Enrollment != cap {
 			return refusal
