@@ -79,6 +79,12 @@ type socketRenewalReceipt struct {
 }
 
 func validContextFormat(c EnrollmentContext) bool {
+	if c.Format == 4 {
+		return validExpiredShape(c)
+	}
+	if c.HostCompatibilityV5SHA != "" || c.ExpiredAttemptSHA != "" || c.PriorContextV2SHA != "" || c.PriorForwardPlanV2SHA != "" || c.PriorTopologySHA != "" {
+		return false
+	}
 	if c.Format == 3 {
 		return validSuccessorShape(c)
 	}
@@ -160,6 +166,9 @@ func mountedRenewedSocket(rt hc.RuntimeBinding, r socketRenewalReceipt) bool {
 }
 
 func renewedCap(c EnrollmentContext) (socketRenewalReceipt, hc.ForwardEnrollmentMount, error) {
+	if c.Format == 4 {
+		return renewedCapV3(c)
+	}
 	if c.Format == 3 {
 		return renewedCapV2(c)
 	}

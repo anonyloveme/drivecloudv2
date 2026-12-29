@@ -134,7 +134,7 @@ func (s *Service) Resolve(ctx context.Context, c tx.Credentials, sel tx.Selectio
 		return tx.Identity{}, tx.ErrApproval
 	}
 	r, e := s.catalog.Latest(ctx, old, true)
-	if e != nil || r == nil || r.Identity != g.next || s.readyFor == nil || s.readyFor(ctx, old, g.next) != nil {
+	if e != nil || r == nil || r.DisplayOnly || r.Identity != g.next || s.readyFor == nil || s.readyFor(ctx, old, g.next) != nil {
 		return tx.Identity{}, tx.ErrRelease
 	}
 	required, e := s.routeRequired(ctx, old, g.next)
@@ -170,7 +170,7 @@ func (s *Service) StillEligible(ctx context.Context, next tx.Identity, session s
 		return tx.ErrApproval
 	}
 	r, e := s.catalog.Latest(ctx, g.old, true)
-	if e != nil || r == nil || r.Identity != next || r.Expires <= time.Now().Unix() || ctx.Err() != nil {
+	if e != nil || r == nil || r.DisplayOnly || r.Identity != next || r.Expires <= time.Now().Unix() || ctx.Err() != nil {
 		return tx.ErrRelease
 	}
 	return nil
@@ -191,7 +191,7 @@ func (s *Service) issue(ctx context.Context, st tx.State, session string, pass [
 		return "", errDenied
 	}
 	r, e := s.catalog.Latest(ctx, st.Installed, false)
-	if e != nil || r == nil || r.Identity.Selection() != sel || s.readyFor == nil || s.readyFor(ctx, st.Installed, r.Identity) != nil {
+	if e != nil || r == nil || r.DisplayOnly || r.Identity.Selection() != sel || s.readyFor == nil || s.readyFor(ctx, st.Installed, r.Identity) != nil {
 		return "", tx.ErrRelease
 	}
 	route, required, e := s.routeFor(ctx, ingress, session, st.Installed, r.Identity)
@@ -239,6 +239,9 @@ func (s *Service) view(ctx context.Context, st tx.State, refresh bool) (*b.View,
 		c := r.Identity
 		sel := c.Selection()
 		v.Candidate = &b.Candidate{Identity: project(c), Selection: b.Selection{ReleaseID: sel.ReleaseID, ManifestSHA256: sel.ManifestSHA256, ArtifactSHA256: sel.ArtifactSHA256}, Notes: r.Notes}
+		if r.DisplayOnly {
+			return v, nil
+		}
 		required, e := s.routeRequired(ctx, st.Installed, c)
 		v.CanApply = e == nil && (!required || s.verifierConfigured()) && s.readyFor != nil && s.readyFor(ctx, st.Installed, c) == nil
 	}

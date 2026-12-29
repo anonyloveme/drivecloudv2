@@ -26,9 +26,10 @@ type challengeRecord struct {
 	IssuedUnix int64
 }
 type Server struct {
-	plan      Plan
-	ledgerDir string
-	verify    VerifyPeer
+	plan           Plan
+	ledgerDir      string
+	verify         VerifyPeer
+	freshSuccessor bool
 }
 
 func LedgerDir(p Plan) string {
@@ -57,7 +58,52 @@ func Open(p Plan, ledgerDir string, verify VerifyPeer) (*Server, error) {
 		return nil, ErrUnavailable
 	}
 	l.Close()
-	return &Server{p, ledgerDir, verify}, nil
+	return &Server{plan: p, ledgerDir: ledgerDir, verify: verify}, nil
+}
+
+// OpenFreshSuccessor is reserved for the separately verified new-generation
+// enrollment context. It intentionally refuses every nonempty ledger, even a
+// previous unfinished challenge, so no old or ambiguous authorization resumes.
+// The caller must verify the signed successor and genuine listener first.
+func OpenFreshSuccessor(p Plan, ledgerDir string, verify VerifyPeer) (*Server, error) {
+	if verify == nil || !livePlan(p) || ledgerDir != LedgerDir(p) || ledgerDir == "" {
+		return nil, ErrUnavailable
+	}
+	l, e := openLedger(ledgerDir)
+	if e != nil {
+		return nil, ErrUnavailable
+	}
+	defer l.Close()
+	if !l.empty() {
+		return nil, ErrUnavailable
+	}
+	return &Server{plan: p, ledgerDir: ledgerDir, verify: verify, freshSuccessor: true}, nil
+}
+
+const freshSuccessorTTL = 90 * time.Second
+
+func (s *Server) issueWindow() time.Duration {
+	if s.freshSuccessor {
+		return freshSuccessorTTL
+	}
+	return ttl
+}
+func (s *Server) challengeExpiry(now time.Time) int64 {
+	return min(now.Add(s.issueWindow()).Unix(), s.plan.ExpiresUnix)
+}
+func (s *Server) getIssuedChallenge(l *ledger, now time.Time) (challengeRecord, error) {
+	c, e := l.getChallenge(s.plan, now)
+	if e != nil || c.Challenge.ExpiresUnix > c.IssuedUnix+int64(s.issueWindow()/time.Second) {
+		return challengeRecord{}, ErrUnavailable
+	}
+	return c, nil
+}
+func (l *ledger) empty() bool {
+	if !l.clean() || !l.absent("challenge.json") {
+		return false
+	}
+	rows, e := os.ReadDir(l.dir)
+	return e == nil && len(rows) == 0 && l.same()
 }
 
 type ledger struct {
@@ -220,7 +266,7 @@ func (s *Server) handle(ctx context.Context, p Peer, req request, alive func() b
 	switch req.Operation {
 	case "available":
 		if !l.absent("challenge.json") {
-			if _, e := l.getChallenge(s.plan, now); e != nil {
+			if _, e := s.getIssuedChallenge(l, now); e != nil {
 				return no, ErrUnavailable
 			}
 		}
@@ -233,13 +279,13 @@ func (s *Server) handle(ctx context.Context, p Peer, req request, alive func() b
 		if _, e := io.ReadFull(rand.Reader, token[:]); e != nil {
 			return no, ErrUnavailable
 		}
-		c := Challenge{ID: hex.EncodeToString(token[:]), ExpiresUnix: min(now.Add(ttl).Unix(), s.plan.ExpiresUnix), Version: s.plan.Version}
+		c := Challenge{ID: hex.EncodeToString(token[:]), ExpiresUnix: s.challengeExpiry(now), Version: s.plan.Version}
 		if !c.valid(now, s.plan) || !guard() || l.put("challenge.json", challengeRecord{1, s.plan, c, now.Unix()}) != nil {
 			return no, ErrUnavailable
 		}
 		return response{OK: true, Challenge: &c}, nil
 	case "confirm":
-		c, e := l.getChallenge(s.plan, now)
+		c, e := s.getIssuedChallenge(l, now)
 		if e != nil || c.Challenge.ID != req.ChallengeID {
 			return no, ErrUnavailable
 		}

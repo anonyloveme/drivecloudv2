@@ -56,6 +56,11 @@ type EnrollmentContext struct {
 	SocketRenewalV2SHA                                                                       string `json:"SocketRenewalV2SHA,omitempty"`
 	PriorContextSHA                                                                          string `json:"PriorContextSHA,omitempty"`
 	PriorForwardPlanSHA                                                                      string `json:"PriorForwardPlanSHA,omitempty"`
+	HostCompatibilityV5SHA                                                                   string `json:"HostCompatibilityV5SHA,omitempty"`
+	ExpiredAttemptSHA                                                                        string `json:"ExpiredAttemptSHA,omitempty"`
+	PriorContextV2SHA                                                                        string `json:"PriorContextV2SHA,omitempty"`
+	PriorForwardPlanV2SHA                                                                    string `json:"PriorForwardPlanV2SHA,omitempty"`
+	PriorTopologySHA                                                                         string `json:"PriorTopologySHA,omitempty"`
 }
 
 func protected(path string, limit int64) ([]byte, error) {
@@ -122,7 +127,7 @@ func load(now time.Time) (EnrollmentContext, ba.Plan, error) {
 		return c, no, refusal
 	}
 	raw, e := exact(activePlan, ps, 65536)
-	if e != nil || up.CanonicalDecode(raw, &c) != nil || !validContextFormat(c) || successor != (c.Format == 3) || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
+	if e != nil || up.CanonicalDecode(raw, &c) != nil || !validContextFormat(c) || successor != (c.Format >= 3) || (activePlan == privatePlanV3) != (c.Format == 4) || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
 		return c, no, refusal
 	}
 	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")

@@ -21,6 +21,7 @@ import (
 const (
 	ForwardPlanFile     = "/etc/drivecloud-updater/bootstrap-forward-plan.json"
 	ForwardPlanFileV2   = "/etc/drivecloud-updater/bootstrap-forward-plan-v2.json"
+	ForwardPlanFileV3   = "/etc/drivecloud-updater/bootstrap-forward-plan-v3.json"
 	ForwardEnvelopeFile = "/etc/drivecloud-updater/bootstrap-forward-envelope.json"
 	ForwardClaim        = "/etc/drivecloud-updater/bootstrap-forward-claim.json"
 	ForwardReceipt      = "/etc/drivecloud-updater/bootstrap-forward-receipt.json"
@@ -32,7 +33,18 @@ const (
 )
 
 // No fallback to prior context after any successor artifact exists, even malformed.
+func UseForwardPlanV3() bool {
+	for _, p := range []string{ForwardPlanFileV3, "/etc/drivecloud-updater/forward-enrollment-context-v3.json", "/etc/drivecloud-updater/forward-enrollment-context-v3.sha256", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-host-compatibility-v5.json", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-expired-attempt-v3.json"} {
+		if _, e := os.Lstat(p); !os.IsNotExist(e) {
+			return true
+		}
+	}
+	return false
+}
 func UseForwardPlanV2() bool {
+	if UseForwardPlanV3() {
+		return true
+	}
 	for _, p := range []string{ForwardPlanFileV2, "/etc/drivecloud-updater/forward-enrollment-context-v2.json", "/etc/drivecloud-updater/forward-enrollment-context-v2.sha256", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-host-compatibility-v4.json", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-auth-socket-terminal-v2.json", "/etc/drivecloud-bootstrap-operator/forward-2.0.2-auth-socket-renewal-v2.json"} {
 		if _, e := os.Lstat(p); !os.IsNotExist(e) {
 			return true
@@ -41,6 +53,9 @@ func UseForwardPlanV2() bool {
 	return false
 }
 func ActiveForwardPlanFile() string {
+	if UseForwardPlanV3() {
+		return ForwardPlanFileV3
+	}
 	if UseForwardPlanV2() {
 		return ForwardPlanFileV2
 	}
@@ -50,7 +65,7 @@ func forwardAbsent() bool {
 	if UseForwardPlanV2() {
 		return false
 	}
-	for _, f := range []string{ForwardPlanFile, ForwardPlanFileV2, ForwardEnvelopeFile, ForwardClaim, ForwardReceipt, ForwardRuntimeFile, ForwardOpenIntent, ForwardOpenReceipt} {
+	for _, f := range []string{ForwardPlanFile, ForwardPlanFileV2, ForwardPlanFileV3, ForwardEnvelopeFile, ForwardClaim, ForwardReceipt, ForwardRuntimeFile, ForwardOpenIntent, ForwardOpenReceipt} {
 		if !notExist(f) {
 			return false
 		}

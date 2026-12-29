@@ -247,6 +247,8 @@ func validateCompatRelease(p up.Policy, floor tx.Identity, v compatRelease, root
 		tag = "drivecloud-v2-5-2.0.5"
 	} else if seq == 6 {
 		tag = "drivecloud-v2-6-2.0.6"
+	} else if seq == 7 {
+		tag = "drivecloud-v2-7-2.0.7"
 	} else if seq != 2 {
 		return bad, refusal
 	}

@@ -62,6 +62,10 @@ func transition(c EnrollmentContext, old hc.RuntimeBinding) error {
 	if _, e := exact("/etc/drivecloud-bootstrap-operator/forward-2.0.2/signed-host-bundle-receipt.json", p.SignedHostBundleSHA, 1<<20); e != nil {
 		return refusal
 	}
+	if c.Format == 4 {
+		_, e := VerifyHostExpiredAttemptSuccessor(c, p.SignedHostBundleSHA, p.HostCompatibilitySHA, time.Unix(c.IssuedUnix, 0))
+		return e
+	}
 	if c.Format == 3 {
 		_, e := VerifyHostRenewalCompatibilityV2(c, p.SignedHostBundleSHA, p.HostCompatibilitySHA, time.Unix(c.IssuedUnix, 0))
 		return e
