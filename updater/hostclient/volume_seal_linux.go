@@ -149,6 +149,7 @@ func kernelPath(path string, m map[string]mountPoint) (string, string, error) {
 	return part.dev, filepath.Join(part.root, suffix), nil
 }
 func (d *Docker) mountAliases(ctx context.Context, b RuntimeBinding) error {
+	if d.MountProjectionProvider != nil { return d.projectedMountAliases(ctx,b.Run.CID,b.Data.Path,"exited",&b.Data,false,false) }
 	mounts, e := liveMounts()
 	if e != nil {
 		return e

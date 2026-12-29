@@ -35,6 +35,7 @@ type topologyRow struct {
 	InspectMounts                          []namedVolumeMount
 	MountNSDev, MountNSInode               uint64
 	StartTicks, MountInfoSHA               string
+	OmittedVolumeDestinations              []string `json:"-"`
 }
 
 func canonicalTopologyMounts(in []namedVolumeMount) ([]namedVolumeMount, error) {
@@ -63,8 +64,16 @@ func canonicalTopologyMounts(in []namedVolumeMount) ([]namedVolumeMount, error) 
 // projection can omit named-volume Source. The separate full-ID inspect row
 // contains the authoritative source and generation; host verifies both views.
 func (d *Docker) forwardTopologyInventory(ctx context.Context, b RuntimeBinding) ([]topologyRow, string, error) {
-	if ctx == nil || ctx.Err() != nil || d == nil || d.proc != "/proc" || os.Geteuid() != 0 || os.Getegid() != 0 || !b.basic(b.Identity) || b.Identity.Sequence != 2 || b.Identity.Version != "2.0.2" {
+	if !b.basic(b.Identity) || b.Identity.Sequence != 2 || b.Identity.Version != "2.0.2" {
 		return nil, "", fmt.Errorf("topology forwardTopologyInventory:67: %w", ErrRuntime)
+	}
+	return d.topologyInventory(ctx, b.Run.CID)
+}
+
+// An empty required CID captures every generation for ordinary update proofs.
+func (d *Docker) topologyInventory(ctx context.Context, requiredRunningCID string) ([]topologyRow, string, error) {
+	if ctx == nil || ctx.Err() != nil || d == nil || d.proc != "/proc" || os.Geteuid() != 0 || os.Getegid() != 0 {
+		return nil, "", ErrRuntime
 	}
 	raw, e := d.req(ctx, "GET", "/v1.41/containers/json?all=1", 200, 4<<20, nil)
 	if e != nil || !workerUnambiguous(raw) {
@@ -87,7 +96,7 @@ func (d *Docker) forwardTopologyInventory(ctx context.Context, b RuntimeBinding)
 		default:
 			return nil, "", fmt.Errorf("topology forwardTopologyInventory:88: %w", ErrRuntime)
 		}
-		if r.ID == b.Run.CID {
+		if r.ID == requiredRunningCID {
 			if found || r.State != "running" {
 				return nil, "", fmt.Errorf("topology forwardTopologyInventory:92: %w", ErrRuntime)
 			}
@@ -128,6 +137,7 @@ func (d *Docker) forwardTopologyInventory(ctx context.Context, b RuntimeBinding)
 		// missing named-volume Source via the same stock resolver predicate.
 		for j, m := range r.Mounts {
 			if m.Type == "volume" && m.Source == "" {
+				r.OmittedVolumeDestinations = append(r.OmittedVolumeDestinations, m.Destination)
 				src, err := volumeSource(m, im)
 				if err != nil {
 					return nil, "", fmt.Errorf("topology forwardTopologyInventory:133: %w", ErrRuntime)
@@ -165,7 +175,7 @@ func (d *Docker) forwardTopologyInventory(ctx context.Context, b RuntimeBinding)
 			r.MountNSDev, r.MountNSInode, r.StartTicks, r.MountInfoSHA = z, ino, ticks, digest
 		}
 	}
-	if !found {
+	if requiredRunningCID != "" && !found {
 		return nil, "", fmt.Errorf("topology forwardTopologyInventory:163: %w", ErrRuntime)
 	}
 	slices.SortFunc(rows, func(a, b topologyRow) int { return strings.Compare(a.ID, b.ID) })

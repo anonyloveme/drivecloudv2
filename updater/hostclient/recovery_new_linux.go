@@ -865,6 +865,12 @@ func (d *Docker) ProveSingleRuntime(ctx context.Context, x RuntimeIntent, o Obse
 	if e != nil || observed.Seen != o {
 		return ErrRuntime
 	}
+	if d.MountProjectionProvider != nil {
+		if e := d.projectedMountAliases(ctx, x.Old.Run.CID, x.Old.Data.Path, "running", &x.Old.Data, true, false); e != nil {
+			return e
+		}
+		return d.proveSingleRuntimeProcessWriters(ctx, x, o)
+	}
 	source, e := liveMounts()
 	if e != nil {
 		return e
