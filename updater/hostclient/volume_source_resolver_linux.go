@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 type volumeListRow struct {
@@ -106,6 +107,37 @@ func stableSourceWitness(path string) (sourceWitness, error) {
 	return sourceWitness{path, dev, backing, a}, nil
 }
 
+// Docker exposes fully observed Mounts from an unordered map. Compare only
+// the outer observation order after verifying a unique canonical destination
+// set; every Type/Source/Destination/RW/Propagation field stays exact.
+// Configured HostConfig.Mounts ordering is not changed or normalized here.
+func canonicalNamedInspectMountsEqual(a, b []namedVolumeMount) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	canonical := func(in []namedVolumeMount) ([]namedVolumeMount, bool) {
+		out := slices.Clone(in)
+		seen := make(map[string]bool, len(out))
+		for _, m := range out {
+			d := m.Destination
+			if !filepath.IsAbs(d) || d == "/" || filepath.Clean(d) != d || strings.IndexByte(d, 0) >= 0 || seen[d] {
+				return nil, false
+			}
+			seen[d] = true
+		}
+		slices.SortFunc(out, func(x, y namedVolumeMount) int { return strings.Compare(x.Destination, y.Destination) })
+		return out, true
+	}
+	x, ok := canonical(a)
+	if !ok {
+		return false
+	}
+	y, ok := canonical(b)
+	if !ok {
+		return false
+	}
+	return slices.Equal(x, y)
+}
 func (d *Docker) resolveListVolumeSources(ctx context.Context, raw []byte) ([]byte, error) {
 	rows, missing, e := missingVolumeSource(raw)
 	if e != nil {
@@ -163,7 +195,7 @@ func (d *Docker) resolveListVolumeSources(ctx context.Context, raw []byte) ([]by
 			witnesses[j] = w
 		}
 		two, e := d.inspectVolumeSources(ctx, r.ID)
-		if e != nil || two.ID != one.ID || two.Name != one.Name || two.Image != one.Image || two.State != one.State || two.RestartCount != one.RestartCount || !slices.Equal(two.Mounts, one.Mounts) {
+		if e != nil || two.ID != one.ID || two.Name != one.Name || two.Image != one.Image || two.State != one.State || two.RestartCount != one.RestartCount || !canonicalNamedInspectMountsEqual(two.Mounts, one.Mounts) {
 			return nil, ErrRuntime
 		}
 		for _, j := range need {

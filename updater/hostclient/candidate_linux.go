@@ -128,6 +128,11 @@ func (p CandidatePlan) body() ([]byte, error) {
 	host := map[string]any{"NetworkMode": network, "Mounts": p.mounts(), "ReadonlyRootfs": true, "Privileged": false, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges"}, "RestartPolicy": map[string]any{"Name": "no"}, "PidsLimit": 128, "Memory": 805306368, "MemorySwap": 805306368, "NanoCpus": 1000000000, "Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=64m,mode=1777"}, "PublishAllPorts": false}
 	exposed := map[string]any{}
 	if p.Private {
+		// Owner-approved production PRIVATE retains no hard CPU/RAM limits.
+		host["Memory"] = int64(0)
+		host["MemorySwap"] = int64(0)
+		host["NanoCpus"] = int64(0)
+		host["PidsLimit"] = int64(256)
 		host["PortBindings"] = map[string]any{"8091/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": strconv.Itoa(int(p.LoopbackPort))}}}
 		exposed["8091/tcp"] = struct{}{}
 	}

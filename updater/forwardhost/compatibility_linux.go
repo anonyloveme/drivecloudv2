@@ -241,6 +241,8 @@ func validateCompatRelease(p up.Policy, floor tx.Identity, v compatRelease, root
 	tag := "drivecloud-v2-2-2.0.2"
 	if seq == 3 {
 		tag = "drivecloud-v2-3-2.0.3"
+	} else if seq == 4 {
+		tag = "drivecloud-v2-4-2.0.4"
 	}
 	if !id.Valid() || v.Sequence != seq || id.Sequence != seq || v.Version != version || id.Version != version || id.Commit != v.Commit || id.ManifestSHA256 != v.ManifestSHA || id.ArtifactSHA256 != v.ArtifactSHA || id.ArtifactBytes != v.ArtifactBytes || m.ReleaseID != tag || m.MinimumSequence != floor.Sequence || m.FromSchema != floor.Schema || m.ToSchema != floor.Schema || !m.BackwardCompatible || m.MigrationSHA != "" || len(m.Artifacts) != 1 || a.Arch != "arm64" || a.OS != "linux" || id.Commit == floor.Commit || id.ArtifactSHA256 == floor.ArtifactSHA256 {
 		return bad, refusal
@@ -314,7 +316,7 @@ func actualSocket(path string, v [4]uint64) bool {
 // VerifyHostCompatibility accepts the signed 2.0.3 supervisor ONLY for the
 // original not-yet-admitted signed 2.0.2 runtime. The exact one-file host
 // supersession receipt is part of the separately confirmed transition proof.
-func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time) error {
+func verifyFirstCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time, archivedCurrent bool) error {
 	if os.Geteuid() != 0 || !runtimeID.Valid() || runtimeID.Sequence != 2 || runtimeID.Version != "2.0.2" || !validSHA(priorInstallReceiptSHA) || !validSHA(compatibilityReceiptSHA) {
 		return refusal
 	}
@@ -417,7 +419,13 @@ func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, comp
 		if i > 0 && r.Previous.Members[i] != r.Current.Members[i] {
 			return refusal
 		}
-		if matchInstalled(r.Installed[i], r.Current.Members[i], memberPaths[i], memberModes[i]) != nil {
+		observed := r.Installed[i]
+		path := memberPaths[i]
+		if archivedCurrent && i == 0 {
+			path = thirdSupervisorArchive
+			observed.Path = path
+		}
+		if matchInstalled(observed, r.Current.Members[i], path, memberModes[i]) != nil {
 			return refusal
 		}
 	}
