@@ -1,13 +1,16 @@
-# Register identical filename on default master so dispatch API/UI can reach
-# reviewed frozen-engine workflow. No secrets, write tokens, or release steps.
 name: DriveCloud auto v1 denied-ref rehearsal only
 on:
   workflow_dispatch:
 permissions: {}
 jobs:
-  inert:
+  must-never-start:
+    # This harmless workflow is dispatched on an isolated unauthorized branch
+    # solely to prove GitHub itself refuses the exact environment branch policy.
+    # It never references any secret, production key or product release.
     runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: drivecloud-auto-rehearsal-v1
     steps:
       - run: |
-          echo 'This registration stub cannot run release logic. Select the frozen engine ref.'
+          echo 'UNEXPECTED: runner reached denied environment'
           exit 1
