@@ -274,6 +274,7 @@ func main() {
 	var stagedLogGroupReady atomic.Bool
 	var stagedControl *stageguard.ControlServer
 	var stagedGate *stageguard.Gate
+	var backupOperator *api.PrivateBackupOperator
 
 	startTG := func(newCfg *config.Config) {
 		if err := tgclient.InitClient(newCfg, *authFlag); err != nil {
@@ -305,7 +306,9 @@ func main() {
 		}()
 	}
 
-	router, workerLife := api.SetupRouterWithWorkerLifecycle(cfg, distFS, legacyFS, startTG, restartApp, api.WorkerLifecycleOptions{Defer: *stagedReadiness})
+	// Lazily open only on eligible authenticated admin use or private promotion.
+	backupRef := api.NewSecureBackupRuntimeRef(appCtx, cfg)
+	router, workerLife := api.SetupRouterWithWorkerLifecycle(cfg, distFS, legacyFS, startTG, restartApp, api.WorkerLifecycleOptions{Defer: *stagedReadiness, Backup: backupRef})
 
 	adminUser := database.GetSetting("admin_username")
 	var handler http.Handler = router
@@ -322,6 +325,10 @@ func main() {
 		stagedControl, e = stageguard.StartControl(appCtx, gate)
 		if e != nil {
 			fatalf("Staged readiness private control failed: %v", e)
+		}
+		backupOperator, e = api.StartPrivateBackupOperator(appCtx, cfg, backupRef, gate.IsPromoted)
+		if e != nil {
+			log.Print("Private backup lifecycle unavailable; no transfer authority.")
 		}
 		log.Println("Staged readiness active: all public HTTP and bot intake closed; waiting for private root promotion.")
 	}
@@ -422,6 +429,17 @@ Loop:
 			os.Exit(2)
 		}
 		waitCancel()
+	}
+	backupOperator.Close()
+	opCtx, opCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	if e := backupOperator.Wait(opCtx); e != nil {
+		opCancel()
+		log.Print("Private backup operation did not finish; do not retry an unknown send.")
+		os.Exit(2)
+	}
+	opCancel()
+	if err := backupRef.Close(); err != nil {
+		log.Print("Secure backup did not close cleanly; do not assume a recoverable backup.")
 	}
 	if workerLife.Drain != nil {
 		workerCtx, cancelWorkers := context.WithTimeout(context.Background(), 30*time.Second)
