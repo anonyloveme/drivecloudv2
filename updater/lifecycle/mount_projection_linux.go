@@ -1,0 +1,264 @@
+//go:build linux
+
+package lifecycle
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	up "telecloud/updater"
+	hc "telecloud/updater/hostclient"
+	"telecloud/updater/startup"
+	tx "telecloud/updater/transaction"
+	"time"
+)
+
+const projectionExecutable = "/usr/libexec/drivecloud-update-supervisor"
+const projectionPrefix = "drivecloud-update-mount-proof-"
+const projectionTTL = 20
+const projectionMax = 4 << 20
+
+type projectionBinding struct {
+	StateSHA, ProfileSHA, ExtensionSHA, ActorSHA, CredentialSHA, BootID, Job, Phase, SupervisorSHA string
+	Revision, SupervisorDev, SupervisorIno                                                         uint64
+}
+type projectionRequest struct {
+	Format              int
+	Binding             projectionBinding
+	InventorySHA, Nonce string
+	Issued, Expires     int64
+}
+type projectionReply struct {
+	Request    projectionRequest
+	Projection hc.MountProjection
+}
+
+func validProjectionRequest(r projectionRequest, now int64) bool {
+	b := r.Binding
+	for _, p := range []string{b.StateSHA, b.ProfileSHA, b.ExtensionSHA, b.ActorSHA, b.CredentialSHA, b.SupervisorSHA, r.InventorySHA, r.Nonce} {
+		if !hexN(p, 64) {
+			return false
+		}
+	}
+	if len(b.BootID) != 36 || b.Revision == 0 || b.SupervisorDev == 0 || b.SupervisorIno == 0 || r.Format != 1 || r.Issued <= 0 || r.Issued > now || now >= r.Expires || r.Expires-r.Issued != projectionTTL {
+		return false
+	}
+	if b.Job == "" {
+		return b.Phase == ""
+	}
+	if !hexN(b.Job, 32) {
+		return false
+	}
+	switch tx.Phase(b.Phase) {
+	case tx.Accepted, tx.Preparing, tx.MaintPending, tx.Draining, tx.StopPending, tx.SnapshotPending, tx.TrialPending, tx.ActivatePending, tx.OpenPending, tx.Complete, tx.RollbackPending, tx.RolledBack, tx.ManualRecovery, tx.ManualForward, tx.Blocked:
+		return true
+	}
+	return false
+}
+
+// No request may supply a filesystem path, executable, identity or command.
+// The root extension and stock hash-chained transaction store supply authority.
+func currentProjectionBinding(st *tx.DiskStore) (projectionBinding, error) {
+	var no projectionBinding
+	if os.Geteuid() != 0 || st == nil {
+		return no, errProof
+	}
+	p, e := loadProfile()
+	if e != nil {
+		return no, errProof
+	}
+	x, _, enabled, e := firstBExtension(p)
+	if e != nil || !enabled {
+		return no, errProof
+	}
+	s, e := st.Load()
+	if e != nil {
+		return no, errProof
+	}
+	if s.Installed != x.Base && s.Installed != x.FirstB {
+		return no, errProof
+	}
+	if s.Job != nil && (s.Job.Old != x.Base || s.Job.Next != x.FirstB) {
+		return no, errProof
+	}
+	raw, e := readFirstBProtected(firstBExtensionPath, 65536)
+	var rechecked firstBCapabilityExtension
+	if e != nil || up.CanonicalDecode(raw, &rechecked) != nil || rechecked != x {
+		return no, errProof
+	}
+	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if e != nil {
+		return no, errProof
+	}
+	fi, e := os.Lstat(projectionExecutable)
+	if e != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0500 {
+		return no, errProof
+	}
+	exe, e := os.Stat("/proc/self/exe")
+	if e != nil || !os.SameFile(fi, exe) {
+		return no, errProof
+	}
+	ss, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || ss.Uid != 0 || ss.Gid != 0 || ss.Nlink != 1 {
+		return no, errProof
+	}
+	f, e := os.Open(projectionExecutable)
+	if e != nil {
+		return no, errProof
+	}
+	defer f.Close()
+	v, e := f.Stat()
+	if e != nil || !os.SameFile(fi, v) {
+		return no, errProof
+	}
+	sh, e := hashReader(f, fi.Size())
+	if e != nil {
+		return no, errProof
+	}
+	receipt, e := readFirstBRoot(firstBHostReceipt, x.HostInstallSHA, 65536)
+	var host compatibilityReceiptV2
+	if e != nil || up.CanonicalDecode(receipt, &host) != nil || host.Current.Members[0].SHA != sh {
+		return no, errProof
+	}
+	after, e := os.Lstat(projectionExecutable)
+	if e != nil || !os.SameFile(fi, after) {
+		return no, errProof
+	}
+	b := projectionBinding{StateSHA: hash(s), ProfileSHA: x.HostProfileSHA, ExtensionSHA: digestFirstB(raw), ActorSHA: p.ActorSHA, CredentialSHA: p.CredentialSHA, BootID: strings.TrimSpace(string(boot)), Revision: s.Revision, SupervisorSHA: sh, SupervisorDev: uint64(ss.Dev), SupervisorIno: ss.Ino}
+	if s.Job != nil {
+		b.Job = s.Job.ID
+		b.Phase = string(s.Job.Phase)
+	}
+	return b, nil
+}
+
+type projectionBuffer struct{ bytes.Buffer }
+
+func (b *projectionBuffer) Write(p []byte) (int, error) {
+	if len(p) > projectionMax-b.Len() {
+		return 0, errProof
+	}
+	return b.Buffer.Write(p)
+}
+
+func trustedProjectionRunner() bool {
+	for p := "/usr/bin/systemd-run"; ; p = filepath.Dir(p) {
+		i, e := os.Lstat(p)
+		if e != nil || i.Mode().Perm()&0022 != 0 {
+			return false
+		}
+		s, ok := i.Sys().(*syscall.Stat_t)
+		if !ok || s.Uid != 0 || s.Gid != 0 {
+			return false
+		}
+		if p == "/usr/bin/systemd-run" {
+			if !i.Mode().IsRegular() || i.Mode().Perm()&0111 == 0 {
+				return false
+			}
+		} else if !i.IsDir() {
+			return false
+		}
+		if p == "/" {
+			return true
+		}
+	}
+}
+func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
+	return func(ctx context.Context, inv string) (hc.MountProjection, error) {
+		var no hc.MountProjection
+		if ctx == nil || ctx.Err() != nil || !trustedProjectionRunner() {
+			return no, errProof
+		}
+		ctx, cancel := context.WithTimeout(ctx, projectionTTL*time.Second)
+		defer cancel()
+		b, e := currentProjectionBinding(st)
+		if e != nil {
+			return no, e
+		}
+		nonce, e := fresh()
+		if e != nil {
+			return no, e
+		}
+		now := time.Now().Unix()
+		r := projectionRequest{1, b, inv, nonce, now, now + projectionTTL}
+		if !validProjectionRequest(r, now) {
+			return no, errProof
+		}
+		raw, e := json.Marshal(r)
+		if e != nil {
+			return no, e
+		}
+		args := []string{"--system", "--quiet", "--pipe", "--wait", "--collect", "--service-type=exec", "--unit=" + projectionPrefix + nonce + ".service", "-p", "RuntimeMaxSec=12s", "-p", "TimeoutStopSec=1s", "-p", "KillMode=control-group", "-p", "User=root", "-p", "Group=root", "-p", "ProtectSystem=strict", "-p", "ProtectHome=read-only", "-p", "PrivateTmp=no", "-p", "PrivateNetwork=yes", "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX", "-p", "RestrictSUIDSGID=yes", "-p", "RestrictNamespaces=yes", "-p", "MemoryMax=256M", "-p", "TasksMax=32", "-p", "LimitCORE=0", "-p", "UMask=0077", "--", projectionExecutable, "prove-transaction-mounts"}
+		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", args...)
+		cmd.Env = []string{"LANG=C", "PATH=/usr/bin:/bin"}
+		cmd.Stdin = bytes.NewReader(raw)
+		cmd.Stderr = io.Discard
+		out := &projectionBuffer{}
+		cmd.Stdout = out
+		cmd.WaitDelay = time.Second
+		if cmd.Run() != nil || ctx.Err() != nil {
+			return no, errProof
+		}
+		var reply projectionReply
+		if up.CanonicalDecode(out.Bytes(), &reply) != nil || reply.Request != r || reply.Projection.Format != 1 || reply.Projection.InventorySHA != r.InventorySHA || !validProjectionRequest(r, time.Now().Unix()) {
+			return no, errProof
+		}
+		after, e := currentProjectionBinding(st)
+		if e != nil || after != b {
+			return no, errProof
+		}
+		return reply.Projection, nil
+	}
+}
+
+// ProveTransactionMounts only runs in the exact transient root helper unit.
+func ProveTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) error {
+	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || os.Getegid() != 0 {
+		return errProof
+	}
+	raw, e := io.ReadAll(io.LimitReader(in, 8193))
+	var r projectionRequest
+	if e != nil || len(raw) > 8192 || up.CanonicalDecode(raw, &r) != nil || !validProjectionRequest(r, time.Now().Unix()) {
+		return errProof
+	}
+	cg, e := os.ReadFile("/proc/self/cgroup")
+	if e != nil || !strings.Contains(string(cg), "0::/system.slice/"+projectionPrefix+r.Nonce+".service\n") {
+		return errProof
+	}
+	st, e := tx.OpenDiskStore(startup.TransactionDir)
+	if e != nil {
+		return errProof
+	}
+	defer st.Close()
+	b, e := currentProjectionBinding(st)
+	if e != nil || b != r.Binding {
+		return errProof
+	}
+	d, e := hc.NewDocker()
+	if e != nil {
+		return errProof
+	}
+	proj, e := d.CollectMountProjection(ctx, r.InventorySHA)
+	if e != nil {
+		return errProof
+	}
+	after, e := currentProjectionBinding(st)
+	if e != nil || after != b || !validProjectionRequest(r, time.Now().Unix()) {
+		return errProof
+	}
+	data, e := json.Marshal(projectionReply{r, proj})
+	if e != nil || len(data) > projectionMax {
+		return errProof
+	}
+	n, e := out.Write(data)
+	if e != nil || n != len(data) {
+		return errProof
+	}
+	return nil
+}
