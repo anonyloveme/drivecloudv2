@@ -138,13 +138,13 @@ func currentProjectionBinding(st *tx.DiskStore) (projectionBinding, error) {
 	return b, nil
 }
 
-type projectionBuffer struct{ bytes.Buffer }
+type projectionBuffer struct{ buffer bytes.Buffer }
 
 func (b *projectionBuffer) Write(p []byte) (int, error) {
-	if len(p) > projectionMax-b.Len() {
+	if len(p) > projectionMax-b.buffer.Len() {
 		return 0, errProof
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 func trustedProjectionRunner() bool {
@@ -206,7 +206,7 @@ func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 			return no, errProof
 		}
 		var reply projectionReply
-		if up.CanonicalDecode(out.Bytes(), &reply) != nil || reply.Request != r || reply.Projection.Format != 1 || reply.Projection.InventorySHA != r.InventorySHA || !validProjectionRequest(r, time.Now().Unix()) {
+		if up.CanonicalDecode(out.buffer.Bytes(), &reply) != nil || reply.Request != r || reply.Projection.Format != 1 || reply.Projection.InventorySHA != r.InventorySHA || !validProjectionRequest(r, time.Now().Unix()) {
 			return no, errProof
 		}
 		after, e := currentProjectionBinding(st)
