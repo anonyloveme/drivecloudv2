@@ -111,6 +111,32 @@ func peerRestored(p DockerMountPeer, path string, old unix.Stat_t) bool {
 	var z unix.Stat_t
 	return unix.Lstat(filepath.Join(d, "root", path), &z) == nil && z.Dev == old.Dev && z.Ino == old.Ino && z.Uid == 0 && z.Gid == 0 && z.Mode&unix.S_IFMT == unix.S_IFDIR && z.Mode&07777 == 0700
 }
+
+// peerAbsent confirms marker removal against the same Docker peer as the
+// positive host-side probe; absence of a local mount alone does not suffice.
+func peerAbsent(p DockerMountPeer, path string) bool {
+	if !checkPeer(p) {
+		return false
+	}
+	d := "/proc/" + strconv.Itoa(p.PID)
+	f, err := os.Open(d + "/mountinfo")
+	if err != nil {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, (2<<20)+1))
+	f.Close()
+	if err != nil || len(raw) > 2<<20 {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 4 && fields[4] == path {
+			return false
+		}
+	}
+	_, err = os.Lstat(filepath.Join(d, "root", path))
+	return os.IsNotExist(err) && checkPeer(p)
+}
 func (w *Boundary) visible(ctx context.Context, l *lease) (res error) {
 	if w.cfg.Daemon == nil || ctx == nil || ctx.Err() != nil {
 		return ErrUnavailable
@@ -129,6 +155,35 @@ func (w *Boundary) visible(ctx context.Context, l *lease) (res error) {
 		return e
 	}
 	defer root.Close()
+	if w.cfg.HostMount != nil {
+		// A fixed, root-owned marker is wholly managed by the host helper.
+		// A leftover marker or mount is an ambiguous interrupted operation:
+		// do not reuse or clean it from the protected namespace.
+		path := filepath.Join(w.roots.jobs, ".backup-view-"+l.grant.Target.ManifestSHA256)
+		absent := func() bool {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				return false
+			}
+			raw, err := mi()
+			if err != nil {
+				return false
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) > 4 && fields[4] == path {
+					return false
+				}
+			}
+			return true
+		}
+		if !absent() || !peerAbsent(peer, path) || checkData(l.grant, int(l.vol.Fd()), true, l.base) != nil ||
+			w.cfg.HostMount(ctx, HostMountRequest{Kind: HostMountVisibility, Target: l.grant.Target}) != nil ||
+			ctx.Err() != nil || !absent() || !peerAbsent(peer, path) ||
+			unix.PidfdSendSignal(pid, 0, nil, 0) != nil || checkData(l.grant, int(l.vol.Fd()), true, l.base) != nil {
+			return ErrUnavailable
+		}
+		return nil
+	}
 	probe, e := os.MkdirTemp(w.roots.jobs, ".backup-view-")
 	if e != nil {
 		return ErrUnavailable

@@ -47,9 +47,29 @@ type Provision struct {
 	DBDev, DBInode, StageDev, StageInode, StageMountID, NamespaceDev, NamespaceInode, CapacityBytes, DBMaxBytes, WALReserveBytes, ChunkBytes uint64
 	Issued, Expires                                                                                                                          int64
 }
+
+// HostMountAction selects one signed stock host-namespace operation. No caller
+// path, mount flags, or arbitrary source can cross this boundary.
+type HostMountAction string
+
+const (
+	HostMountVisibility HostMountAction = "visibility"
+	HostMountStage      HostMountAction = "stage"
+	HostMountCarry      HostMountAction = "carry"
+)
+
+type HostMountRequest struct {
+	Kind HostMountAction
+	// Preflight has no Job argument. The transport derives the authoritative
+	// Preparing job from durable state; private Stage passes its exact job.
+	Job    string
+	Target tx.Identity
+}
+
 type Config struct {
-	Daemon func(context.Context) (DockerMountPeer, error)
-	Select func(context.Context, tx.Identity) (Selection, error)
+	HostMount func(context.Context, HostMountRequest) error
+	Daemon    func(context.Context) (DockerMountPeer, error)
+	Select    func(context.Context, tx.Identity) (Selection, error)
 	// The supervisor obtains fresh operator authority independently of B. No
 	// approval is the safe default and NEVER transmits even a synthetic blob.
 	Review   func(context.Context, hc.RuntimeIntent, hc.CandidatePin, hc.Observed, hc.PromotionReceipt) (hc.ExplicitBackupReview, hostbackup.Trust, hostbackup.ReleaseReceipt, error)
@@ -323,11 +343,13 @@ func (b *Boundary) reserve(s Selection, job string) (*lease, error) {
 	if e != nil || checkData(p, int(l.vol.Fd()), fresh, base) != nil || fresh && !cleanVolume(int(l.vol.Fd())) {
 		return nil, ErrUnavailable
 	}
-	tree, e := unix.OpenTree(int(l.vol.Fd()), "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
-	if e != nil {
-		return nil, ErrUnavailable
+	if b.cfg.HostMount == nil {
+		tree, e := unix.OpenTree(int(l.vol.Fd()), "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
+		if e != nil {
+			return nil, ErrUnavailable
+		}
+		l.tree = os.NewFile(uintptr(tree), "held-mount")
 	}
-	l.tree = os.NewFile(uintptr(tree), "held-mount")
 	b.hold = l
 	return l, nil
 }
@@ -392,7 +414,7 @@ func createPolicy(j *os.File, path string) (unix.Stat_t, error) {
 	}
 	return z, e
 }
-func provision(b *Boundary, l *lease, job string) (hc.CandidateBackupCaps, error) {
+func provision(c context.Context, b *Boundary, l *lease, job string) (hc.CandidateBackupCaps, error) {
 	var no hc.CandidateBackupCaps
 	p := l.grant
 	jp := filepath.Join(b.roots.jobs, job)
@@ -433,14 +455,20 @@ func provision(b *Boundary, l *lease, job string) (hc.CandidateBackupCaps, error
 		}
 		defer f.Close()
 		names, er := f.Readdirnames(1)
-		if er != io.EOF || len(names) != 0 || l.tree == nil {
+		if er != io.EOF || len(names) != 0 {
 			return no, ErrUnavailable
 		}
-		if unix.MoveMount(int(l.tree.Fd()), "", int(f.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH) != nil {
-			return no, ErrUnavailable
+		if b.cfg.HostMount != nil {
+			if b.cfg.HostMount(c, HostMountRequest{Kind: HostMountStage, Job: job, Target: p.Target}) != nil || c.Err() != nil {
+				return no, ErrUnavailable
+			}
+		} else {
+			if l.tree == nil || unix.MoveMount(int(l.tree.Fd()), "", int(f.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH) != nil {
+				return no, ErrUnavailable
+			}
+			l.tree.Close()
+			l.tree = nil
 		}
-		l.tree.Close()
-		l.tree = nil
 		raw, e = mi()
 		if e != nil {
 			return no, e
@@ -475,7 +503,7 @@ func (b *Boundary) PreparePrivate(c context.Context, x hc.RuntimeIntent) (hc.Can
 	if x.Old.Data.Path != l.grant.DBPath || x.Old.Data.Dev != l.grant.DBDev || x.Old.Data.Ino != l.grant.DBInode {
 		return no, ErrUnavailable
 	}
-	caps, er := provision(b, l, x.Job)
+	caps, er := provision(c, b, l, x.Job)
 	if er != nil || !b.finalView(c, filepath.Join(b.roots.jobs, x.Job, "backup-stage"), caps.StageDev, caps.StageInode) {
 		return no, ErrUnavailable
 	}
