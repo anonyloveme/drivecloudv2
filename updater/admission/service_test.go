@@ -99,7 +99,7 @@ func TestAdmissionIndependentLoginTicketAndNoDuplicate(t *testing.T) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte("fixture-only"), bcrypt.DefaultCost)
 	session := strings.Repeat("s", 40)
 	valid := true
-	cat := &testCatalog{r: Release{next, []string{"fix"}, now.Add(time.Hour).Unix()}}
+	cat := &testCatalog{r: Release{Identity: next, Notes: []string{"fix"}, Expires: now.Add(time.Hour).Unix()}}
 	rate := &memRate{}
 	obs := func(_ context.Context, _ tx.Identity, tok string, reauth bool) (Binding, error) {
 		if tok != session || !valid {

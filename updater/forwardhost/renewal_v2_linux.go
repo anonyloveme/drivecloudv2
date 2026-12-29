@@ -36,6 +36,9 @@ const (
 // Fixed, versioned root paths only. A partial successor must refuse, never
 // resurrect the expired failed enrollment. Startup shares the same selection.
 func activeContextPaths() (string, string, bool) {
+	if startup.UseForwardPlanV3() {
+		return privatePlanV3, planPinV3, true
+	}
 	if startup.UseForwardPlanV2() {
 		return privatePlanV2, planPinV2, true
 	}
@@ -215,7 +218,7 @@ func readRenewalV2(c EnrollmentContext, at time.Time) (socketRenewalReceiptV2, s
 	return r, first, nil
 }
 
-func verifySixthCompatibility(runtimeID tx.Identity, priorInstallSHA, oldCompatibilityV2SHA string, c EnrollmentContext, first socketRenewalReceipt, r socketRenewalReceiptV2, at time.Time) error {
+func verifySixthCompatibilityAt(runtimeID tx.Identity, priorInstallSHA, oldCompatibilityV2SHA string, c EnrollmentContext, first socketRenewalReceipt, r socketRenewalReceiptV2, at time.Time, archived bool) error {
 	if verifyRenewedCompatibilityAt(runtimeID, priorInstallSHA, oldCompatibilityV2SHA, c.HostCompatibilityV3SHA, first.AuthOld, r.AuthNew, at, true) != nil {
 		return refusal
 	}
@@ -256,7 +259,12 @@ func verifySixthCompatibility(runtimeID tx.Identity, priorInstallSHA, oldCompati
 		if i > 0 && (v.Current.Members[i] != v.Previous.Members[i] || v.Installed[i] != prior.Installed[i]) {
 			return refusal
 		}
-		if matchInstalled(v.Installed[i], v.Current.Members[i], path, memberModes[i]) != nil {
+		observed := v.Installed[i]
+		if archived && i == 0 {
+			path = sixthSupervisorArchive
+			observed.Path = path
+		}
+		if matchInstalled(observed, v.Current.Members[i], path, memberModes[i]) != nil {
 			return refusal
 		}
 	}
@@ -271,6 +279,12 @@ func verifySixthCompatibility(runtimeID tx.Identity, priorInstallSHA, oldCompati
 // append-only successor. No fallback to old auth listener, old context or
 // earlier signed host receipt, no policy or application runtime replacement.
 func VerifyHostRenewalCompatibilityV2(c EnrollmentContext, priorInstallSHA, oldCompatibilityV2SHA string, at time.Time) (hc.ForwardEnrollmentMount, error) {
+	if startup.UseForwardPlanV3() {
+		return hc.ForwardEnrollmentMount{}, refusal
+	}
+	return verifyHostRenewalCompatibilityV2(c, priorInstallSHA, oldCompatibilityV2SHA, at, false)
+}
+func verifyHostRenewalCompatibilityV2(c EnrollmentContext, priorInstallSHA, oldCompatibilityV2SHA string, at time.Time, archived bool) (hc.ForwardEnrollmentMount, error) {
 	var zero hc.ForwardEnrollmentMount
 	rt := c.Runtime
 	id := rt.Identity
@@ -302,7 +316,7 @@ func VerifyHostRenewalCompatibilityV2(c EnrollmentContext, priorInstallSHA, oldC
 	if e != nil || up.CanonicalDecode(b, &prev) != nil || prev.PriorActivationSHA != first.PriorActivationSHA || prev.AuthSocket != first.AuthOld || prev.NormalSocket != first.NormalSocket || prev.Unix > first.Unix {
 		return zero, refusal
 	}
-	if verifySixthCompatibility(id, priorInstallSHA, oldCompatibilityV2SHA, c, first, r, at) != nil {
+	if verifySixthCompatibilityAt(id, priorInstallSHA, oldCompatibilityV2SHA, c, first, r, at, archived) != nil {
 		return zero, refusal
 	}
 	first.AuthNew = r.AuthNew

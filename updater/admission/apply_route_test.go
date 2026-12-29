@@ -33,7 +33,7 @@ func TestApplyRouteReceiptBeforeDispatchAndNoSecretPersistence(t *testing.T) {
 		routeOrigin:       "https://fixture.example",
 		actor:             actor, credential: credential,
 		current: func(context.Context) (tx.Identity, error) { return old, nil },
-		rate:    &memRate{}, catalog: &testCatalog{r: Release{next, []string{}, now.Add(time.Hour).Unix()}},
+		rate:    &memRate{}, catalog: &testCatalog{r: Release{Identity: next, Notes: []string{}, Expires: now.Add(time.Hour).Unix()}},
 		observe: func(_ context.Context, i tx.Identity, tok string, reauth bool) (Binding, error) {
 			if i != old || tok != session {
 				return Binding{}, errDenied

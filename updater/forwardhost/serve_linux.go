@@ -82,7 +82,7 @@ func Serve(ctx context.Context) error {
 		return refusal
 	}
 	var validated protectedTopologyCache
-	if c.Format == 3 {
+	if c.Format >= 3 {
 		validated, e = checkCurrentServe(ctx, d, c, p)
 		if e != nil {
 			return refusal
@@ -93,7 +93,7 @@ func Serve(ctx context.Context) error {
 	// Preserve the genuine stock peer verifier, adding a fresh, restricted
 	// topology recheck per guarded peer request only in the successor service.
 	verify := ba.RuntimeVerifier(d, c.Runtime)
-	if c.Format == 3 {
+	if c.Format >= 3 {
 		stock := verify
 		verify = func(peerCtx context.Context, peer ba.Peer, requestPlan ba.Plan) error {
 			if requestPlan != p || checkProtectedTopologyPeer(peerCtx, d, c, p, validated) != nil {
@@ -102,7 +102,12 @@ func Serve(ctx context.Context) error {
 			return stock(peerCtx, peer, requestPlan)
 		}
 	}
-	server, e := ba.Open(p, ba.LedgerDir(p), verify)
+	var server *ba.Server
+	if c.Format == 4 {
+		server, e = ba.OpenFreshSuccessor(p, ba.LedgerDir(p), verify)
+	} else {
+		server, e = ba.Open(p, ba.LedgerDir(p), verify)
+	}
 	if e != nil {
 		return refusal
 	}
