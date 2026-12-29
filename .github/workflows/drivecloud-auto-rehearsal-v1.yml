@@ -1,0 +1,127 @@
+name: DriveCloud auto v1 no-production-key rehearsal
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: drivecloud-auto-rehearsal-v1
+  cancel-in-progress: false
+jobs:
+  policy:
+    if: github.repository == 'anonyloveme/drivecloudv2' && github.ref == 'refs/heads/drivecloud-release-engine-v1' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: drivecloud-auto-rehearsal-v1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - name: Freeze/environment/ledger/signed-prior preflight (before App secret)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_SHA: ${{ vars.DRIVECLOUD_AUTO_ENGINE_SHA }}
+          ENGINE_RULE_ID: ${{ vars.DRIVECLOUD_AUTO_ENGINE_RULE_ID }}
+          REHEARSAL_ENV_ID: ${{ vars.DRIVECLOUD_AUTO_REHEARSAL_ENV_ID }}
+          LEDGER_RULE_ID: ${{ vars.DRIVECLOUD_AUTO_LEDGER_RULE_ID }}
+          LEDGER_ANCHOR: ${{ vars.DRIVECLOUD_AUTO_LEDGER_ANCHOR }}
+          ANCHOR_SEQUENCE: ${{ vars.DRIVECLOUD_AUTO_ANCHOR_SEQUENCE }}
+          PREVIOUS_ENVELOPE_SHA: ${{ vars.DRIVECLOUD_AUTO_PREVIOUS_ENVELOPE_SHA }}
+          PUBLIC_B64: ${{ vars.DRIVECLOUD_RELEASE_PUBLIC_B64 }}
+          PUBLIC_FP: ${{ vars.DRIVECLOUD_RELEASE_FINGERPRINT }}
+          TRUSTED_GO_HELPER: ${{ runner.temp }}/drivecloud-release-ci
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$ENGINE_SHA"
+          GOTOOLCHAIN=local GOPROXY=off CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$TRUSTED_GO_HELPER" ./cmd/drivecloud-release-ci
+          python3 scripts/release-control/auto-v1/live_rehearsal.py preflight
+      - name: Scoped installation token (metadata/admin READ only)
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        id: policy_app
+        with:
+          client-id: ${{ vars.DRIVECLOUD_POLICY_READER_CLIENT_ID }}
+          private-key: ${{ secrets.DRIVECLOUD_POLICY_READER_PRIVATE_KEY }}
+          owner: anonyloveme
+          repositories: drivecloudv2
+          permission-administration: read
+          skip-token-revoke: false
+      - name: Actual immutable setting (GET-only)
+        env:
+          POLICY_READ_TOKEN: ${{ steps.policy_app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_SHA: ${{ vars.DRIVECLOUD_AUTO_ENGINE_SHA }}
+          ENGINE_RULE_ID: ${{ vars.DRIVECLOUD_AUTO_ENGINE_RULE_ID }}
+          REHEARSAL_ENV_ID: ${{ vars.DRIVECLOUD_AUTO_REHEARSAL_ENV_ID }}
+          LEDGER_RULE_ID: ${{ vars.DRIVECLOUD_AUTO_LEDGER_RULE_ID }}
+          LEDGER_ANCHOR: ${{ vars.DRIVECLOUD_AUTO_LEDGER_ANCHOR }}
+          ANCHOR_SEQUENCE: ${{ vars.DRIVECLOUD_AUTO_ANCHOR_SEQUENCE }}
+          PREVIOUS_ENVELOPE_SHA: ${{ vars.DRIVECLOUD_AUTO_PREVIOUS_ENVELOPE_SHA }}
+          PUBLIC_B64: ${{ vars.DRIVECLOUD_RELEASE_PUBLIC_B64 }}
+          PUBLIC_FP: ${{ vars.DRIVECLOUD_RELEASE_FINGERPRINT }}
+          TRUSTED_GO_HELPER: ${{ runner.temp }}/drivecloud-release-ci
+        run: python3 scripts/release-control/auto-v1/live_rehearsal.py admin-context
+      - name: Negative controls (fixtures only)
+        working-directory: scripts/release-control/auto-v1
+        run: python3 -m unittest -v test_auto_policy.py test_auto_ledger.py
+  attest-fixture:
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Create synthetic non-product fixture
+        env:
+          ENGINE_SHA: ${{ vars.DRIVECLOUD_AUTO_ENGINE_SHA }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$ENGINE_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/release-control/auto-v1/live_rehearsal.py create "$RUNNER_TEMP/rehearsal.json"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/rehearsal.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: auto-v1-rehearsal-only
+          path: ${{ runner.temp }}/rehearsal.json
+          if-no-files-found: error
+          retention-days: 7
+  verify-fixture:
+    needs: [policy, attest-fixture]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: auto-v1-rehearsal-only
+          path: ${{ runner.temp }}/auto-rehearsal
+      - name: Verify real attestation and fail tampered input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_SHA: ${{ vars.DRIVECLOUD_AUTO_ENGINE_SHA }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$ENGINE_SHA"
+          python3 scripts/release-control/auto-v1/live_rehearsal.py attestation "$RUNNER_TEMP/auto-rehearsal/rehearsal.json"
