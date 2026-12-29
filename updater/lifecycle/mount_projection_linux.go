@@ -135,6 +135,68 @@ func projectionStateAccepted(s tx.State, base, first tx.Identity, completed func
 	return false
 }
 
+// The permanent process can start before pool/provision pin publication.
+// This only installs the fail-closed callback; its actual invocation still
+// requires the full extension via currentProjectionBinding every time.
+func projectionConfiguration(extension func() (bool, error), pending func() (bool, error)) (bool, error) {
+	enabled, e := extension()
+	if e != nil || enabled {
+		return enabled, e
+	}
+	return pending()
+}
+func mountProjectionConfigured(p Profile, st *tx.DiskStore, pol up.Policy) (bool, error) {
+	return projectionConfiguration(func() (bool, error) { _, _, on, e := firstBExtension(p); return on, e }, func() (bool, error) {
+		if _, e := os.Lstat(firstBHostReceipt); os.IsNotExist(e) {
+			return false, nil
+		} else if e != nil {
+			return false, errProof
+		}
+		raw, e := readFirstBProtected(firstBHostReceipt, 65536)
+		var r compatibilityReceiptV2
+		if e != nil || up.CanonicalDecode(raw, &r) != nil || r.Format != 1 || r.Phase != "signed_first_b_host_compatibility_installed_not_activated" || r.Unix <= 0 || r.Unix > time.Now().Unix() || !validSHA(r.PrecedingCompatibilitySHA) {
+			return false, errProof
+		}
+		now := time.Now().Unix()
+		anchor, recordSHA, openSHA, e := startup.ForwardCapabilityAnchor(r.PrecedingCompatibilitySHA, now)
+		if e != nil || anchor.Target.Sequence != 2 || anchor.Target.Version != "2.0.2" || r.Unix < anchor.ObservedUnix || !p.unchanged() {
+			return false, errProof
+		}
+		profile, e := readFirstBRoot(etc+"/host-profile.json", anchor.HostProfileSHA, 65536)
+		var q Profile
+		if e != nil || up.CanonicalDecode(profile, &q) != nil || q != p {
+			return false, errProof
+		}
+		next := compatIdentity(r.Current, anchor.Target.Schema)
+		if !next.Valid() || next.Sequence != 8 || next.Version != "2.0.8" {
+			return false, errProof
+		}
+		s, e := st.Load()
+		if e != nil || s.Installed != anchor.Target || s.Highest != anchor.Target || s.Job != nil {
+			return false, errProof
+		}
+		// Only validate signed host ancestry and actual installed files. The
+		// pending descriptor never persists or supplies missing capability pins.
+		x := firstBCapabilityExtension{Base: anchor.Target, FirstB: next, ForwardRecordSHA: recordSHA, ForwardOpenSHA: openSHA, HostProfileSHA: anchor.HostProfileSHA, GenesisRuntimeSHA: anchor.GenesisRuntimeSHA, PrecedingHostSHA: r.PrecedingCompatibilitySHA, HostInstallSHA: digestFirstB(raw), ObservedUnix: now}
+		if _, e = matchFirstBHostExtension(x, pol); e != nil {
+			return false, errProof
+		}
+		fi, e := os.Lstat(projectionExecutable)
+		if e != nil {
+			return false, errProof
+		}
+		running, e := os.Stat("/proc/self/exe")
+		if e != nil || !os.SameFile(fi, running) {
+			return false, errProof
+		}
+		again, e := readFirstBRoot(firstBHostReceipt, x.HostInstallSHA, 65536)
+		if e != nil || !bytes.Equal(raw, again) {
+			return false, errProof
+		}
+		return true, nil
+	})
+}
+
 // No request may supply a filesystem path, executable, identity or command.
 // The root extension and stock hash-chained transaction store supply authority.
 func currentProjectionBinding(st *tx.DiskStore) (projectionBinding, error) {

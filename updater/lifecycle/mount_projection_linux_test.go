@@ -81,3 +81,29 @@ func TestProjectionStateChain(t *testing.T) {
 		t.Fatal("uncompleted firstB")
 	}
 }
+
+func TestProjectionPendingConfiguration(t *testing.T) {
+	for _, v := range []struct {
+		extension, pending bool
+		extErr, pendingErr bool
+		enabled, fail      bool
+		calls              int
+	}{{false, false, false, false, false, false, 1}, {false, true, false, false, true, false, 1}, {true, false, false, true, true, false, 0}, {false, true, true, false, false, true, 0}, {false, false, false, true, false, true, 1}} {
+		calls := 0
+		on, e := projectionConfiguration(func() (bool, error) {
+			if v.extErr {
+				return false, errProof
+			}
+			return v.extension, nil
+		}, func() (bool, error) {
+			calls++
+			if v.pendingErr {
+				return false, errProof
+			}
+			return v.pending, nil
+		})
+		if on != v.enabled || (e != nil) != v.fail || calls != v.calls {
+			t.Fatal("configuration gate", v)
+		}
+	}
+}

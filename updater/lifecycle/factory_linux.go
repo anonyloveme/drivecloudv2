@@ -84,7 +84,7 @@ func New(c context.Context, st *tx.DiskStore) (admission.Config, *hc.HostDriver,
 	if e != nil {
 		return fail()
 	}
-	if _, _, enabled, er := firstBExtension(p); er != nil {
+	if enabled, er := mountProjectionConfigured(p, st, pol); er != nil {
 		return fail()
 	} else if enabled {
 		d.MountProjectionProvider = mountProjectionProvider(st)
