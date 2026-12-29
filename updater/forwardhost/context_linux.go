@@ -49,6 +49,9 @@ type EnrollmentContext struct {
 	PolicySHA, PriorEnvelopeSHA, TargetEnvelopeSHA                                           string
 	Prior                                                                                    tx.Identity
 	Runtime                                                                                  hc.RuntimeBinding
+	HostCompatibilityV3SHA                                                                   string `json:"HostCompatibilityV3SHA,omitempty"`
+	SocketRenewalSHA                                                                         string `json:"SocketRenewalSHA,omitempty"`
+	TransitionPlanSHA                                                                        string `json:"TransitionPlanSHA,omitempty"`
 }
 
 func protected(path string, limit int64) ([]byte, error) {
@@ -114,7 +117,7 @@ func load(now time.Time) (EnrollmentContext, ba.Plan, error) {
 		return c, no, refusal
 	}
 	raw, e := exact(privatePlan, ps, 65536)
-	if e != nil || up.CanonicalDecode(raw, &c) != nil || c.Format != 1 || c.Purpose != "drivecloud_private_primary_admin_forward_2_0_2" || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
+	if e != nil || up.CanonicalDecode(raw, &c) != nil || !validContextFormat(c) || c.PrivateOrigin != origin || c.IssuedUnix <= 0 || c.IssuedUnix > now.Unix() || c.ExpiresUnix <= now.Unix() || c.ExpiresUnix-c.IssuedUnix > 300 || c.PriorPromotionUnix <= 0 || c.PriorPromotionUnix > c.IssuedUnix {
 		return c, no, refusal
 	}
 	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")
@@ -191,6 +194,20 @@ func checkCurrentAt(ctx context.Context, d *hc.Docker, c EnrollmentContext, plan
 	}
 	if d.ProveSingleRuntime(ctx, hc.RuntimeIntent{Old: rt}, rt.Seen) != nil {
 		return refusal
+	}
+	if c.Format == 2 {
+		r, cap, e := renewedCap(c)
+		if e != nil || r.RuntimeSHA != ba.RuntimeSHA(rt) {
+			return refusal
+		}
+		raw, e := exact(etc+"/policy.json", c.PolicySHA, 16384)
+		if e != nil {
+			return refusal
+		}
+		pol, e := up.DecodePolicy(raw)
+		if e != nil || d.ProveForwardGenesisUpdater(ctx, rt, pol.UIOrigin, cap) != nil {
+			return refusal
+		}
 	}
 	return nil
 }

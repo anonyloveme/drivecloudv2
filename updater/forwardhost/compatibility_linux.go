@@ -243,6 +243,10 @@ func validateCompatRelease(p up.Policy, floor tx.Identity, v compatRelease, root
 		tag = "drivecloud-v2-3-2.0.3"
 	} else if seq == 4 {
 		tag = "drivecloud-v2-4-2.0.4"
+	} else if seq == 5 {
+		tag = "drivecloud-v2-5-2.0.5"
+	} else if seq != 2 {
+		return bad, refusal
 	}
 	if !id.Valid() || v.Sequence != seq || id.Sequence != seq || v.Version != version || id.Version != version || id.Commit != v.Commit || id.ManifestSHA256 != v.ManifestSHA || id.ArtifactSHA256 != v.ArtifactSHA || id.ArtifactBytes != v.ArtifactBytes || m.ReleaseID != tag || m.MinimumSequence != floor.Sequence || m.FromSchema != floor.Schema || m.ToSchema != floor.Schema || !m.BackwardCompatible || m.MigrationSHA != "" || len(m.Artifacts) != 1 || a.Arch != "arm64" || a.OS != "linux" || id.Commit == floor.Commit || id.ArtifactSHA256 == floor.ArtifactSHA256 {
 		return bad, refusal
@@ -316,7 +320,10 @@ func actualSocket(path string, v [4]uint64) bool {
 // VerifyHostCompatibility accepts the signed 2.0.3 supervisor ONLY for the
 // original not-yet-admitted signed 2.0.2 runtime. The exact one-file host
 // supersession receipt is part of the separately confirmed transition proof.
-func verifyFirstCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time, archivedCurrent bool) error {
+func verifyFirstCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time, archivedCurrent bool, historicalAuth *[4]uint64) error {
+	if historicalAuth != nil && !archivedCurrent {
+		return refusal
+	}
 	if os.Geteuid() != 0 || !runtimeID.Valid() || runtimeID.Sequence != 2 || runtimeID.Version != "2.0.2" || !validSHA(priorInstallReceiptSHA) || !validSHA(compatibilityReceiptSHA) {
 		return refusal
 	}
@@ -362,7 +369,7 @@ func verifyFirstCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, com
 	if json.Unmarshal(a, &act) != nil || act.Format != 1 || act.Phase != "dedicated_auth_socket_active_services_not_started" || act.StageReceipt != priorInstallReceiptSHA || act.NormalSocket != r.NormalSocket || act.AuthSocket != r.AuthSocket || act.AuthSocketStartCount != 1 || act.ManagerReloadCount != 1 || act.AuthServiceStarted || act.NormalServiceStarted {
 		return refusal
 	}
-	if !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !actualSocket("/run/drivecloud-bootstrap-auth/control.sock", r.AuthSocket) {
+	if !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !compatAuthSocket(r.AuthSocket, historicalAuth) {
 		return refusal
 	}
 	raw, e := protected(etc+"/policy.json", 16384)
@@ -435,7 +442,7 @@ func verifyFirstCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, com
 	// Recheck the exact supplemental receipt after the two complete signed ELF
 	// scans and live host-inode checks. The preexisting original proof stays put.
 	z, e := exact(compatibilityFile, compatibilityReceiptSHA, 65536)
-	if e != nil || !bytes.Equal(z, b) || !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !actualSocket("/run/drivecloud-bootstrap-auth/control.sock", r.AuthSocket) {
+	if e != nil || !bytes.Equal(z, b) || !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !compatAuthSocket(r.AuthSocket, historicalAuth) {
 		return refusal
 	}
 	return nil

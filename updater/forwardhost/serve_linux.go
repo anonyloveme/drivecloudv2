@@ -71,6 +71,12 @@ func Serve(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	if c.Format == 2 {
+		r, _, e := renewedCap(c)
+		if e != nil || !listenerMatchesRenewal(l, r.AuthNew) {
+			return refusal
+		}
+	}
 	d, e := hc.NewDocker()
 	if e != nil || checkCurrent(ctx, d, c, p) != nil {
 		return refusal
@@ -134,6 +140,12 @@ func Prove(ctx context.Context, q startup.ForwardPlan, receiptSHA string) error 
 	var t transitionProof
 	if json.Unmarshal(tb, &t) != nil || g.Format != 2 || g.Identity != q.Target || g.PriorVolume != t.PriorRuntime || g.Prior != t.PriorRuntime.Run || g.Runtime != t.TargetRuntime || g.BoundarySHA != t.BoundarySHA || g.Admission.Target != q.Target.ArtifactSHA256 || g.Admission.LoginSHA != t.LoginSHA || g.Admission.AttestationSHA != t.AttestationSHA {
 		return refusal
+	}
+	if c.Format == 2 {
+		_, cap, e := renewedCap(c)
+		if e != nil || g.Enrollment == nil || *g.Enrollment != cap {
+			return refusal
+		}
 	}
 	return lifecycle.ProveBootstrap(ctx, q.Target)
 }
