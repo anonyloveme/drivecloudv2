@@ -333,6 +333,10 @@ func (d *Docker) others(ctx context.Context, except, data string) error {
 	if e != nil {
 		return e
 	}
+	b, e = d.resolveListVolumeSources(ctx, b)
+	if e != nil {
+		return e
+	}
 	var v []struct {
 		Id, State string
 		Mounts    []dcMount

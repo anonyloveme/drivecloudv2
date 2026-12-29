@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	hc "telecloud/updater/hostclient"
+	"time"
 )
 
 type transitionProof struct {
@@ -16,7 +17,7 @@ type transitionProof struct {
 	TimeUnix                                                                                                                             int64
 	PriorOperatorPlanSHA, PriorPromotionSHA, PriorParitySHA, PriorBoundarySHA                                                            string
 	PriorRuntime, TargetRuntime                                                                                                          hc.RuntimeBinding
-	TargetEnvelopeSHA, PolicySHA, SignedHostBundleSHA                                                                                    string
+	TargetEnvelopeSHA, PolicySHA, SignedHostBundleSHA, HostCompatibilitySHA                                                              string
 	DrainSHA, CleanStopSHA, SnapshotSHA, ParitySHA, WorkerTransitionSHA, BoundarySHA, PromotionSHA, PrivateWriterReleaseSHA, GatewayBoot string
 }
 
@@ -29,7 +30,7 @@ func (p transitionProof) valid(c EnrollmentContext, old hc.RuntimeBinding) bool 
 		return false
 	}
 	pins := map[string]bool{}
-	for _, v := range []string{p.SignedHostBundleSHA, p.DrainSHA, p.CleanStopSHA, p.SnapshotSHA, p.ParitySHA, p.WorkerTransitionSHA, p.BoundarySHA, p.PromotionSHA, p.PrivateWriterReleaseSHA, p.AttestationSHA} {
+	for _, v := range []string{p.SignedHostBundleSHA, p.HostCompatibilitySHA, p.DrainSHA, p.CleanStopSHA, p.SnapshotSHA, p.ParitySHA, p.WorkerTransitionSHA, p.BoundarySHA, p.PromotionSHA, p.PrivateWriterReleaseSHA, p.AttestationSHA} {
 		if !validSHA(v) || pins[v] {
 			return false
 		}
@@ -61,5 +62,5 @@ func transition(c EnrollmentContext, old hc.RuntimeBinding) error {
 	if _, e := exact("/etc/drivecloud-bootstrap-operator/forward-2.0.2/signed-host-bundle-receipt.json", p.SignedHostBundleSHA, 1<<20); e != nil {
 		return refusal
 	}
-	return nil
+	return VerifyHostCompatibility(c.Runtime.Identity, p.SignedHostBundleSHA, p.HostCompatibilitySHA, time.Unix(c.IssuedUnix, 0))
 }
