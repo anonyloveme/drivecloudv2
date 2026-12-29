@@ -44,8 +44,20 @@ type compatibilityReceiptV2 struct {
 // archives and all original unit/activation identities. Never accept an
 // existing newer record by selecting an older expected digest.
 func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time) error {
+	if _, e := os.Lstat(compatibilityFileV3); !os.IsNotExist(e) {
+		return refusal
+	}
+	if err := verifyOrdinaryCompatibility(runtimeID, priorInstallReceiptSHA, compatibilityReceiptSHA, at); err != nil {
+		return err
+	}
+	if _, e := os.Lstat(compatibilityFileV3); !os.IsNotExist(e) {
+		return refusal
+	}
+	return nil
+}
+func verifyOrdinaryCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time) error {
 	if _, e := os.Lstat(compatibilityFileV2); os.IsNotExist(e) {
-		if verifyFirstCompatibility(runtimeID, priorInstallReceiptSHA, compatibilityReceiptSHA, at, false) != nil {
+		if verifyFirstCompatibility(runtimeID, priorInstallReceiptSHA, compatibilityReceiptSHA, at, false, nil) != nil {
 			return refusal
 		}
 		if _, e := os.Lstat(compatibilityFileV2); !os.IsNotExist(e) {
@@ -53,6 +65,14 @@ func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, comp
 		}
 		return nil
 	} else if e != nil {
+		return refusal
+	}
+	return verifySecondCompatibility(runtimeID, priorInstallReceiptSHA, compatibilityReceiptSHA, at, false, nil)
+}
+
+// Historical auth is legal only while verifying a signed archived host4 predecessor.
+func verifySecondCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, compatibilityReceiptSHA string, at time.Time, archivedCurrent bool, historicalAuth *[4]uint64) error {
+	if archivedCurrent != (historicalAuth != nil) {
 		return refusal
 	}
 	if os.Geteuid() != 0 || !runtimeID.Valid() || runtimeID.Sequence != 2 || runtimeID.Version != "2.0.2" || !validSHA(priorInstallReceiptSHA) || !validSHA(compatibilityReceiptSHA) {
@@ -66,7 +86,7 @@ func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, comp
 	// Independently validate both prior immutable signed releases and all
 	// original historical receipts; in this mode host3's exact inode must be
 	// found under its new retained archive path, not mistaken for current.
-	if verifyFirstCompatibility(runtimeID, priorInstallReceiptSHA, r.PrecedingCompatibilitySHA, at, true) != nil {
+	if verifyFirstCompatibility(runtimeID, priorInstallReceiptSHA, r.PrecedingCompatibilitySHA, at, true, historicalAuth) != nil {
 		return refusal
 	}
 	pbytes, e := exact(compatibilityFile, r.PrecedingCompatibilitySHA, 65536)
@@ -104,12 +124,17 @@ func VerifyHostCompatibility(runtimeID tx.Identity, priorInstallReceiptSHA, comp
 		if i > 0 && (r.Current.Members[i] != r.Previous.Members[i] || r.Installed[i] != prior.Installed[i]) {
 			return refusal
 		}
-		if matchInstalled(r.Installed[i], r.Current.Members[i], path, memberModes[i]) != nil {
+		observed := r.Installed[i]
+		if archivedCurrent && i == 0 {
+			path = fourthSupervisorArchive
+			observed.Path = path
+		}
+		if matchInstalled(observed, r.Current.Members[i], path, memberModes[i]) != nil {
 			return refusal
 		}
 	}
 	latest, e := exact(compatibilityFileV2, compatibilityReceiptSHA, 65536)
-	if e != nil || !bytes.Equal(latest, b) || !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !actualSocket("/run/drivecloud-bootstrap-auth/control.sock", r.AuthSocket) {
+	if e != nil || !bytes.Equal(latest, b) || !actualSocket("/run/drivecloud-updater/control.sock", r.NormalSocket) || !compatAuthSocket(r.AuthSocket, historicalAuth) {
 		return refusal
 	}
 	return nil
