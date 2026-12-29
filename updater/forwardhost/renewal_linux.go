@@ -79,6 +79,12 @@ type socketRenewalReceipt struct {
 }
 
 func validContextFormat(c EnrollmentContext) bool {
+	if c.Format == 3 {
+		return validSuccessorShape(c)
+	}
+	if c.HostCompatibilityV4SHA != "" || c.SocketRenewalV2SHA != "" || c.PriorContextSHA != "" || c.PriorForwardPlanSHA != "" {
+		return false
+	}
 	if c.Format == 1 {
 		return c.Purpose == "drivecloud_private_primary_admin_forward_2_0_2" && c.HostCompatibilityV3SHA == "" && c.SocketRenewalSHA == "" && c.TransitionPlanSHA == ""
 	}
@@ -154,6 +160,9 @@ func mountedRenewedSocket(rt hc.RuntimeBinding, r socketRenewalReceipt) bool {
 }
 
 func renewedCap(c EnrollmentContext) (socketRenewalReceipt, hc.ForwardEnrollmentMount, error) {
+	if c.Format == 3 {
+		return renewedCapV2(c)
+	}
 	var zero hc.ForwardEnrollmentMount
 	if c.Format != 2 || !validContextFormat(c) {
 		return socketRenewalReceipt{}, zero, refusal

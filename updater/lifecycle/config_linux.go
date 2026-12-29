@@ -123,7 +123,7 @@ type GenesisRuntime struct {
 
 func genesis() (GenesisRuntime, error) {
 	var g GenesisRuntime
-	if _, e := os.Lstat(startup.ForwardPlanFile); os.IsNotExist(e) {
+	if _, e := os.Lstat(startup.ActiveForwardPlanFile()); os.IsNotExist(e) && !startup.UseForwardPlanV2() {
 		if decoded(etc+"/bootstrap-a-runtime.json", &g) != nil || g.Format != 1 || g.Identity.Sequence != 1 || g.Identity.Version != "2.0.0" || g.Enrollment != nil {
 			return GenesisRuntime{}, errProof
 		}
@@ -131,7 +131,7 @@ func genesis() (GenesisRuntime, error) {
 		if e != nil {
 			return GenesisRuntime{}, errProof
 		}
-		b, e := blob(startup.ForwardPlanFile, 32768)
+		b, e := blob(startup.ActiveForwardPlanFile(), 32768)
 		if e != nil {
 			return GenesisRuntime{}, errProof
 		}

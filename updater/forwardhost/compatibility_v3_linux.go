@@ -29,6 +29,12 @@ func compatAuthSocket(record [4]uint64, historical *[4]uint64) bool {
 // historicalAuth/currentAuth to the exact same already-promoted runtime and
 // dedicated socket renewal. The original live public verifier never uses this.
 func verifyRenewedCompatibility(runtimeID tx.Identity, priorInstallSHA, oldCompatibilityV2SHA, signedHostV3SHA string, historicalAuth [4]uint64, currentAuth [4]uint64, at time.Time) error {
+	if _, e := os.Lstat(compatibilityFileV4); !os.IsNotExist(e) {
+		return refusal
+	}
+	return verifyRenewedCompatibilityAt(runtimeID, priorInstallSHA, oldCompatibilityV2SHA, signedHostV3SHA, historicalAuth, currentAuth, at, false)
+}
+func verifyRenewedCompatibilityAt(runtimeID tx.Identity, priorInstallSHA, oldCompatibilityV2SHA, signedHostV3SHA string, historicalAuth [4]uint64, currentAuth [4]uint64, at time.Time, archived bool) error {
 	if os.Geteuid() != 0 || !runtimeID.Valid() || runtimeID.Sequence != 2 || runtimeID.Version != "2.0.2" || !validSHA(priorInstallSHA) || !validSHA(oldCompatibilityV2SHA) || !validSHA(signedHostV3SHA) || oldCompatibilityV2SHA == signedHostV3SHA || !completeSocket(historicalAuth) || !completeSocket(currentAuth) || historicalAuth == currentAuth || historicalAuth[3] == currentAuth[3] || !actualSocket("/run/drivecloud-bootstrap-auth/control.sock", currentAuth) {
 		return refusal
 	}
@@ -72,7 +78,12 @@ func verifyRenewedCompatibility(runtimeID tx.Identity, priorInstallSHA, oldCompa
 		if i > 0 && (r.Current.Members[i] != r.Previous.Members[i] || r.Installed[i] != prior.Installed[i]) {
 			return refusal
 		}
-		if matchInstalled(r.Installed[i], r.Current.Members[i], path, memberModes[i]) != nil {
+		installed := r.Installed[i]
+		if archived && i == 0 {
+			path = fifthSupervisorArchive
+			installed.Path = path
+		}
+		if matchInstalled(installed, r.Current.Members[i], path, memberModes[i]) != nil {
 			return refusal
 		}
 	}
