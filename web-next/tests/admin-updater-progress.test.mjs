@@ -23,5 +23,7 @@ test('host-only release explanation tied to exact signed note and identity',()=>
  const s=readFileSync(new URL('../src/features/settings/components/UpdateSection.vue',import.meta.url),'utf8')
  assert(s.includes('Phiên bản ứng dụng đang chạy'));assert(s.includes('Bản phát hành đã xác minh'))
  assert(s.includes('view.value?.can_apply?view.value.candidate:null'));assert(s.includes('view.candidate.notes'))
- assert(s.includes('!error.value&&!waiting.value&&!monitoringMaintenance.value'))
+ assert(s.includes('!busy.value&&!error.value&&!waiting.value&&!monitoringMaintenance.value'))
+ assert(s.includes('lastConfirmedVersion=computed(()=>busy.value||'))
+ assert(s.includes('view?.transaction&&!error&&!busy'))
 })

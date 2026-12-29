@@ -19,11 +19,11 @@ const candidate=computed(()=>view.value?.can_apply?view.value.candidate:null)
 const observedProgress=computed(()=>updateMilestone({
  authenticatedPhase:view.value?.transaction?.phase,
  maintenancePhase:maintenance.value||undefined,
- currentStatus:!!view.value&&!error.value&&!waiting.value&&!monitoringMaintenance.value,
+ currentStatus:!!view.value&&!busy.value&&!error.value&&!waiting.value&&!monitoringMaintenance.value,
  completeMatchesInstalled:!!view.value?.transaction&&view.value.installed.version===view.value.transaction.target?.version&&view.value.installed.sequence===view.value.transaction.target?.sequence,
 }))
 const hostOnlyRelease=computed(()=>!!view.value?.candidate&&!view.value.can_apply&&isHostOnly207(view.value.candidate))
-const lastConfirmedVersion=computed(()=>!!error.value||unresolved.value||!!maintenance.value||!!(view.value?.transaction&&view.value.transaction.phase!=='complete'))
+const lastConfirmedVersion=computed(()=>busy.value||!!error.value||unresolved.value||!!maintenance.value||!!(view.value?.transaction&&view.value.transaction.phase!=='complete'))
 const progressLabel=computed(()=>tr('Tiến độ theo mốc hệ thống đã xác nhận','Progress by system-confirmed milestones'))
 
 const phaseText=(p:string)=>({
@@ -116,7 +116,7 @@ onBeforeUnmount(()=>{alive=false;clearTimeout(timer);password.value=''})
   <p v-if="maintenance" role="status">{{phaseText(maintenance)}}</p>
   <div v-else-if="manualCheck" role="status"><p>{{tr('Chưa xác nhận được hệ thống đã nhận yêu cầu. Không gửi lại. Nếu trạng thái không đổi, hãy đối chiếu nhật ký của bộ cập nhật.','Acceptance could not be confirmed. Do not resubmit. If unchanged, reconcile the updater journal.')}}</p><button type="button" class="underline" @click="poll">{{tr('Kiểm tra trạng thái','Check status')}}</button></div>
   <p v-else-if="waiting||monitoringMaintenance" role="status">{{tr('Đang chờ xác nhận yêu cầu. Không bấm cập nhật lại.','Waiting for confirmation. Do not submit another update.')}}</p>
-  <p v-else-if="view?.transaction&&!error" role="status">{{phaseText(view.transaction.phase)}} <span>{{view.transaction.phase==='rolled_back'?view.installed.version:view.transaction.target.version}}</span></p>
+  <p v-else-if="view?.transaction&&!error&&!busy" role="status">{{phaseText(view.transaction.phase)}} <span>{{view.transaction.phase==='rolled_back'?view.installed.version:view.transaction.target.version}}</span></p>
   <template v-if="view?.candidate && !unresolved">
    <h3 class="font-bold">{{tr('Bản phát hành đã xác minh','Verified release')}} {{view.candidate.version}}</h3>
    <p v-if="hostOnlyRelease" class="text-sm text-amber-700 dark:text-amber-300">{{tr('Bản này chỉ dành cho bộ điều phối trên máy chủ, không áp dụng cho phiên bản ứng dụng đang chạy. Việc hiển thị bản phát hành không có nghĩa là đã cài đặt.','This is a host-only compatibility release, not applicable to the running application. Displaying it does not mean it is installed.')}}</p>
