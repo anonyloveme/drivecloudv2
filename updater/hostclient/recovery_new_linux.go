@@ -935,6 +935,15 @@ func (d *Docker) ProveSingleRuntime(ctx context.Context, x RuntimeIntent, o Obse
 	if !found {
 		return ErrRuntime
 	}
+	return d.proveSingleRuntimeProcessWriters(ctx, x, o)
+}
+
+// Independently prove live DB writer exclusion in the protected service as
+// well as the host operator. The mount-alias topology is separately sealed.
+func (d *Docker) proveSingleRuntimeProcessWriters(ctx context.Context, x RuntimeIntent, o Observed) error {
+	if ctx == nil || ctx.Err() != nil || d == nil || d.proc != "/proc" || os.Geteuid() != 0 || !x.Old.basic(x.Old.Identity) {
+		return ErrRuntime
+	}
 	// SQLite stores Telegram session state in this baseline. No unrelated host
 	// process may retain a writable descriptor/shared mapping to those inodes.
 	ids, e := idsFrom(x.Old.Data.Path)
