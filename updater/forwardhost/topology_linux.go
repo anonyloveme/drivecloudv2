@@ -51,38 +51,50 @@ func protectedTopology(c EnrollmentContext, p ba.Plan, full bool) (hc.ForwardTop
 	return no, planSHA, nil
 }
 
-func checkCurrentServe(ctx context.Context, d *hc.Docker, c EnrollmentContext, p ba.Plan) error {
+// Immutable value snapshot of the plan and full detached proof after the
+// protected startup verifier succeeded. No later peer can substitute another
+// valid-looking root document with the same context but different evidence.
+type protectedTopologyCache struct {
+	planSHA string
+	proof   hc.ForwardTopologyProof
+}
+
+func (x protectedTopologyCache) matches(planSHA string, p hc.ForwardTopologyProof) bool {
+	return validSHA(x.planSHA) && x.planSHA == planSHA && x.proof == p
+}
+
+func checkCurrentServe(ctx context.Context, d *hc.Docker, c EnrollmentContext, p ba.Plan) (protectedTopologyCache, error) {
 	if c.Format != 3 {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
 	now := time.Now()
 	a, plan, e := load(now)
 	if e != nil || a != c || plan != p {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
 	r, cap, e := renewedCap(c)
 	if e != nil || r.RuntimeSHA != p.RuntimeSHA {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
 	raw, e := exact(etc+"/policy.json", c.PolicySHA, 16384)
 	if e != nil {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
 	pol, e := up.DecodePolicy(raw)
 	if e != nil || d.ProveForwardGenesisUpdater(ctx, c.Runtime, pol.UIOrigin, cap) != nil {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
 	proof, ps, e := protectedTopology(c, p, true)
 	if e != nil || hc.VerifyForwardTopologyProof(ctx, d, c.Runtime, p.PlanSHA, ps, proof, now) != nil {
-		return refusal
+		return protectedTopologyCache{}, refusal
 	}
-	return nil
+	return protectedTopologyCache{planSHA: ps, proof: proof}, nil
 }
 
 // Revalidate current detached proof and Docker namespace topology on each
 // protected peer guard before stock RuntimeVerifier authenticates the PID,
 // uid/gid, read-only mount, exact signed process and one-use challenge.
-func checkProtectedTopologyPeer(ctx context.Context, d *hc.Docker, c EnrollmentContext, p ba.Plan) error {
+func checkProtectedTopologyPeer(ctx context.Context, d *hc.Docker, c EnrollmentContext, p ba.Plan, expected protectedTopologyCache) error {
 	now := time.Now()
 	if ctx == nil || ctx.Err() != nil || c.Format != 3 || c.IssuedUnix > now.Unix() || now.Unix() >= c.ExpiresUnix || p.ExpiresUnix != c.ExpiresUnix {
 		return refusal
@@ -101,7 +113,7 @@ func checkProtectedTopologyPeer(ctx context.Context, d *hc.Docker, c EnrollmentC
 		return refusal
 	}
 	proof, ps, e := protectedTopology(c, p, false)
-	if e != nil || hc.VerifyForwardTopologyPeer(ctx, d, c.Runtime, p.PlanSHA, ps, proof, now) != nil {
+	if e != nil || !expected.matches(ps, proof) || hc.VerifyForwardTopologyPeer(ctx, d, c.Runtime, p.PlanSHA, ps, proof, now) != nil {
 		return refusal
 	}
 	return nil

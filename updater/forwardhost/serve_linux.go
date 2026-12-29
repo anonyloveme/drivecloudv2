@@ -81,8 +81,10 @@ func Serve(ctx context.Context) error {
 	if e != nil {
 		return refusal
 	}
+	var validated protectedTopologyCache
 	if c.Format == 3 {
-		if checkCurrentServe(ctx, d, c, p) != nil {
+		validated, e = checkCurrentServe(ctx, d, c, p)
+		if e != nil {
 			return refusal
 		}
 	} else if checkCurrent(ctx, d, c, p) != nil {
@@ -94,7 +96,7 @@ func Serve(ctx context.Context) error {
 	if c.Format == 3 {
 		stock := verify
 		verify = func(peerCtx context.Context, peer ba.Peer, requestPlan ba.Plan) error {
-			if requestPlan != p || checkProtectedTopologyPeer(peerCtx, d, c, p) != nil {
+			if requestPlan != p || checkProtectedTopologyPeer(peerCtx, d, c, p, validated) != nil {
 				return refusal
 			}
 			return stock(peerCtx, peer, requestPlan)
