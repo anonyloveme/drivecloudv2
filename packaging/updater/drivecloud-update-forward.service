@@ -1,0 +1,31 @@
+[Unit]
+Description=DriveCloud independently authorized release supervisor
+Requires=drivecloud-update.socket
+After=drivecloud-update.socket docker.service
+ConditionPathExists=/etc/drivecloud-updater/bootstrap-forward-receipt.json
+StartLimitIntervalSec=60
+StartLimitBurst=3
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/libexec/drivecloud-update-supervisor
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/drivecloud-updater /run/drivecloud-updater /var/lib/drivecloud-worker-fence
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+UMask=0077
+TasksMax=128
+MemoryMax=512M

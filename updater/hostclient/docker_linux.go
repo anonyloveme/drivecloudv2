@@ -15,11 +15,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -91,8 +94,51 @@ func NewDocker() (*Docker, error) {
 	return &Docker{&http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, "/proc"}, nil
 }
 func (d *Docker) req(ctx context.Context, method, path string, expect int, max int64, body io.Reader) ([]byte, error) {
+	return d.request(ctx, method, path, expect, max, body, false)
+}
+
+// errStartAckUnknown is not success. A caller with a durable exact start
+// intent may only enter its existing bounded read-only observation path.
+var errStartAckUnknown = errors.New("host_start_ack_unknown")
+
+func startMayObserve(ctx context.Context, e error) bool {
+	return ctx != nil && ctx.Err() == nil && (e == nil || e == errStartAckUnknown)
+}
+
+// Only this fixed one-shot mutation may classify a no-response wire timeout.
+// Other Docker calls retain the original generic failure behavior.
+func (d *Docker) startOnce(ctx context.Context, cid string) error {
+	if !hexID.MatchString(cid) {
+		return ErrRuntime
+	}
+	_, e := d.request(ctx, "POST", "/v1.41/containers/"+cid+"/start", 204, 0, nil, true)
+	return e
+}
+
+func (d *Docker) request(ctx context.Context, method, path string, expect int, max int64, body io.Reader, start bool) ([]byte, error) {
 	if ctx == nil || d == nil || d.client == nil || !strings.HasPrefix(path, "/v1.41/") || strings.ContainsAny(path, "#\x00\r\n") {
 		return nil, ErrRuntime
+	}
+	// WroteRequest alone does not prove daemon execution. It narrows ambiguity
+	// to exactly one complete request write; a real running generation must
+	// still be proven separately. Never classify partial replies or replays.
+	var writes, complete atomic.Int32
+	var responseByte atomic.Bool
+	if start {
+		if ctx.Err() != nil || method != "POST" || expect != 204 || max != 0 || body != nil ||
+			!strings.HasPrefix(path, "/v1.41/containers/") || !strings.HasSuffix(path, "/start") ||
+			!hexID.MatchString(strings.TrimSuffix(strings.TrimPrefix(path, "/v1.41/containers/"), "/start")) {
+			return nil, ErrRuntime
+		}
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(i httptrace.WroteRequestInfo) {
+				writes.Add(1)
+				if i.Err == nil {
+					complete.Add(1)
+				}
+			},
+			GotFirstResponseByte: func() { responseByte.Store(true) },
+		})
 	}
 	rq, e := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
 	if e != nil {
@@ -103,6 +149,11 @@ func (d *Docker) req(ctx context.Context, method, path string, expect int, max i
 	}
 	rr, e := d.client.Do(rq)
 	if e != nil {
+		var n net.Error
+		if start && rr == nil && ctx.Err() == nil && writes.Load() == 1 && complete.Load() == 1 &&
+			!responseByte.Load() && errors.As(e, &n) && n.Timeout() {
+			return nil, errStartAckUnknown
+		}
 		return nil, ErrRuntime
 	}
 	defer rr.Body.Close()
@@ -178,10 +229,57 @@ func (c dcInspect) digest() (string, error) {
 		return "", e
 	}
 	b, e := normalized(c.HostConfig)
-	if e != nil {
-		return "", e
+	if e != nil || !workerUnambiguous(c.HostConfig) {
+		return "", ErrRuntime
 	}
-	p, e := json.Marshal([]any{c.Image, c.Path, c.Args, a, b, c.Mounts})
+	// Moby 29.4.3 adapts the absent OOM-disable pointer to false at
+	// create, then ContainerStart revalidates resources and clears it to
+	// null on cgroup v2 (where disabling OOM killing is unsupported).
+	// These two explicit encodings both retain OOM killing. Never accept
+	// true, a missing field, another type or duplicate case/key.
+	host, ok := b.(map[string]any)
+	if !ok {
+		return "", ErrRuntime
+	}
+	value, present := host["OomKillDisable"]
+	if !present {
+		return "", ErrRuntime
+	}
+	switch disable := value.(type) {
+	case nil:
+	case bool:
+		if disable {
+			return "", ErrRuntime
+		}
+	default:
+		return "", ErrRuntime
+	}
+	// Canonical representation of "not disabled" only. Every other
+	// resource/security field remains part of the exact host-config pin.
+	host["OomKillDisable"] = false
+	// Docker 29.4 and earlier expose mount points from a map in inspect.
+	// Canonicalize only the outer observation of a unique, non-overlapping
+	// destination set. Neither the actual configured mount order nor any
+	// source, type, propagation, access bit, Config/HostConfig or argv is
+	// altered. Refuse ambiguous destinations instead of sorting them away.
+	mounts := slices.Clone(c.Mounts)
+	seen := make(map[string]bool, len(mounts))
+	for _, m := range mounts {
+		d := m.Destination
+		if !filepath.IsAbs(d) || d == "/" || filepath.Clean(d) != d || strings.IndexByte(d, 0) >= 0 || seen[d] {
+			return "", ErrRuntime
+		}
+		seen[d] = true
+	}
+	for d := range seen {
+		for parent := filepath.Dir(d); parent != "/"; parent = filepath.Dir(parent) {
+			if seen[parent] {
+				return "", ErrRuntime
+			}
+		}
+	}
+	slices.SortFunc(mounts, func(x, y dcMount) int { return strings.Compare(x.Destination, y.Destination) })
+	p, e := json.Marshal([]any{c.Image, c.Path, c.Args, a, b, mounts})
 	if e != nil {
 		return "", ErrRuntime
 	}

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	hc "telecloud/updater/hostclient"
+	"telecloud/updater/startup"
 	tx "telecloud/updater/transaction"
 )
 
@@ -97,6 +98,9 @@ func (p Profile) valid() bool {
 	}
 	return (p.BackupTemplateSHA == "" || hexN(p.BackupTemplateSHA, 64)) && (p.PublicLoginBeaconSHA == "" || hexN(p.PublicLoginBeaconSHA, 64))
 }
+
+// ValidForwardTemplate applies the same stock validation to operator preparation, before writing an authenticated profile.
+func (p Profile) ValidForwardTemplate() bool { return p.valid() }
 func loadProfile() (Profile, error) {
 	var p Profile
 	if os.Geteuid() != 0 || decoded(etc+"/host-profile.json", &p) != nil || !p.valid() {
@@ -114,22 +118,51 @@ type GenesisRuntime struct {
 	BoundarySHA string
 	Prior       hc.OptionsPin
 	PriorVolume hc.RuntimeBinding
+	Enrollment  *hc.ForwardEnrollmentMount `json:"Enrollment,omitempty"`
 }
 
 func genesis() (GenesisRuntime, error) {
 	var g GenesisRuntime
-	if decoded(etc+"/bootstrap-a-runtime.json", &g) != nil || g.Format != 1 || g.Identity.Sequence != 1 || g.Identity.Version != "2.0.0" || g.Runtime.Identity != g.Identity || !g.Identity.Valid() || g.Admission.Target != g.Identity.ArtifactSHA256 || !hexN(g.Admission.LoginSHA, 64) || !hexN(g.Admission.AttestationSHA, 64) || !hexN(g.BoundarySHA, 64) || !g.Prior.Valid() || g.Runtime.Run.CID == g.Prior.CID || g.PriorVolume.Run != g.Prior {
+	if _, e := os.Lstat(startup.ForwardPlanFile); os.IsNotExist(e) {
+		if decoded(etc+"/bootstrap-a-runtime.json", &g) != nil || g.Format != 1 || g.Identity.Sequence != 1 || g.Identity.Version != "2.0.0" || g.Enrollment != nil {
+			return GenesisRuntime{}, errProof
+		}
+	} else {
+		if e != nil {
+			return GenesisRuntime{}, errProof
+		}
+		b, e := blob(startup.ForwardPlanFile, 32768)
+		if e != nil {
+			return GenesisRuntime{}, errProof
+		}
+		sh := sha256.Sum256(b)
+		q, e := startup.ReadForwardPlan(hex.EncodeToString(sh[:]))
+		if e != nil || decoded(startup.ForwardRuntimeFile, &g) != nil || g.Format != 2 || g.Identity != q.Target ||
+			g.PriorVolume.Identity != q.Prior || hash(g.Runtime) != q.TargetRuntimeSHA || g.Enrollment == nil || g.Enrollment.ArtifactSHA != q.Target.ArtifactSHA256 || g.Enrollment.Device == 0 || g.Enrollment.Inode == 0 {
+			return GenesisRuntime{}, errProof
+		}
+	}
+	if !genesisVersion(g.Identity) || g.Runtime.Identity != g.Identity || !g.Identity.Valid() || g.Admission.Target != g.Identity.ArtifactSHA256 || !hexN(g.Admission.LoginSHA, 64) || !hexN(g.Admission.AttestationSHA, 64) || !hexN(g.BoundarySHA, 64) || !g.Prior.Valid() || g.Runtime.Run.CID == g.Prior.CID || g.PriorVolume.Run != g.Prior {
 		return GenesisRuntime{}, errProof
 	}
 	return g, nil
 }
+
+func installedGenesis(id tx.Identity) (GenesisRuntime, bool, error) {
+	g, e := genesis()
+	if e != nil {
+		return GenesisRuntime{}, false, errProof
+	}
+	first, e := classifyGenesis(id, g.Identity)
+	return g, first, e
+}
 func anchored(ctx context.Context, d *hc.Docker, id tx.Identity) (hc.RuntimeBinding, error) {
 	var b hc.RuntimeBinding
-	if id.Sequence == 1 {
-		g, e := genesis()
-		if e != nil || g.Identity != id {
-			return b, errProof
-		}
+	g, first, e := installedGenesis(id)
+	if e != nil {
+		return b, errProof
+	}
+	if first {
 		b = g.Runtime
 	} else {
 		var e error

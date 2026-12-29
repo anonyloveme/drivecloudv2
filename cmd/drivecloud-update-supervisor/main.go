@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"telecloud/updater/forwardhost"
 	"telecloud/updater/lifecycle"
 	"telecloud/updater/startup"
 )
@@ -17,6 +18,14 @@ func main() {
 	defer cancel()
 	var e error
 	switch {
+	case len(os.Args) == 4 && os.Args[1] == "forward-materialize-profile":
+		e = forwardhost.MaterializeProfile(ctx, os.Args[2], os.Args[3])
+	case len(os.Args) == 4 && os.Args[1] == "bootstrap-forward":
+		e = startup.BootstrapForward(ctx, os.Args[2], os.Args[3], forwardhost.Prove)
+	case len(os.Args) == 4 && os.Args[1] == "admit-bootstrap-forward":
+		e = startup.AdmitForward(ctx, os.Args[2], os.Args[3], forwardhost.Prove, lifecycle.AdmitGenesis)
+	case len(os.Args) == 2 && os.Args[1] == "forward-enroll-serve":
+		e = forwardhost.Serve(ctx)
 	case len(os.Args) == 1:
 		e = startup.Run(ctx, lifecycle.New)
 	case len(os.Args) == 4 && os.Args[1] == "admit-bootstrap-a":

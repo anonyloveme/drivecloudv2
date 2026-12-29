@@ -33,15 +33,23 @@ func (m *Manager) profileSource(c context.Context, old, next tx.Identity) (appro
 	if c == nil || c.Err() != nil || !m.Policy.unchanged() || !old.Valid() || !next.Valid() || old.Schema != next.Schema || old.Sequence >= next.Sequence {
 		return a, nilsel, errProof
 	}
-	pol, e := up.LoadTrustedPolicy(etc + "/policy.json")
-	if e != nil || decoded(etc+"/backup-capability.json", &a) != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || a.FirstB.Sequence != 2 || a.FirstB.Version != "2.0.1" || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
+	g, e := genesis()
+	if e != nil {
 		return a, nilsel, errProof
 	}
-	if old.Sequence == 1 {
+	pol, e := up.LoadTrustedPolicy(etc + "/policy.json")
+	if e != nil || decoded(etc+"/backup-capability.json", &a) != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || !firstBackupVersion(g.Identity, a.FirstB) || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
+		return a, nilsel, errProof
+	}
+	first, e := classifyGenesis(old, g.Identity)
+	if e != nil {
+		return a, nilsel, errProof
+	}
+	if first {
 		if next != a.FirstB {
 			return a, nilsel, errProof
 		}
-	} else if old.Sequence < a.FirstB.Sequence || old.Sequence == 2 && old != a.FirstB {
+	} else if old.Sequence < a.FirstB.Sequence || old.Sequence == a.FirstB.Sequence && old != a.FirstB {
 		return a, nilsel, errProof
 	}
 	v, _, e := selected(pol, old, next, time.Now())
@@ -60,7 +68,11 @@ func (p *profileRouter) track(c context.Context, n tx.Identity) (bool, b.CarrySe
 		return false, b.CarrySelection{}, e
 	}
 	_, sel, e := p.m.profileSource(c, s.Installed, n)
-	return s.Installed.Sequence == 1, sel, e
+	if e != nil {
+		return false, sel, e
+	}
+	_, first, e := installedGenesis(s.Installed)
+	return first, sel, e
 }
 func (p *profileRouter) Preview(c context.Context, n tx.Identity) error {
 	first, sel, e := p.track(c, n)
@@ -89,13 +101,21 @@ func (p *profileRouter) Preflight(c context.Context, n tx.Identity) error {
 	return p.later.Preflight(c, n)
 }
 func (p *profileRouter) PreparePrivate(c context.Context, x hc.RuntimeIntent) (hc.CandidateBackupCaps, error) {
-	if x.Old.Identity.Sequence == 1 {
+	_, first, e := installedGenesis(x.Old.Identity)
+	if e != nil {
+		return hc.CandidateBackupCaps{}, errProof
+	}
+	if first {
 		return p.first.PreparePrivate(c, x)
 	}
 	return p.later.PreparePrivate(c, x)
 }
 func (p *profileRouter) AfterPromotion(c context.Context, x hc.RuntimeIntent, pin hc.CandidatePin, o hc.Observed, r hc.PromotionReceipt) error {
-	if x.Old.Identity.Sequence == 1 {
+	_, first, e := installedGenesis(x.Old.Identity)
+	if e != nil {
+		return errProof
+	}
+	if first {
 		return p.first.AfterPromotion(c, x, pin, o, r)
 	}
 	return p.later.AfterPromotion(c, x, pin, o, r)
@@ -214,7 +234,11 @@ func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, er
 			Signed    tx.Identity
 			Promotion hc.PromotionReceipt
 		}{hp, rt, s.Installed, rr}), PreviousSlot: uint8(ix), NextSlot: uint8(1 - ix), PreviousBackupEnabled: true}
-		if x.Old.Identity.Sequence >= 2 {
+		_, first, e := installedGenesis(x.Old.Identity)
+		if e != nil {
+			return fail, errProof
+		}
+		if !first {
 			j, d, e := m.retiredSlot(c, x, pool.Slots[1-ix])
 			if e != nil {
 				return fail, e

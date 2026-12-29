@@ -39,7 +39,7 @@ func canonOrigin(s string) bool {
 	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.Opaque == "" && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery && s == "https://"+u.Host
 }
 func (p CandidatePlan) profileOK() bool {
-	if !p.Backup.valid(p) {
+	if !p.Backup.valid(p) || !p.Forward.valid(p) {
 		return false
 	}
 	if !p.Private {
@@ -52,6 +52,9 @@ func (p CandidatePlan) profileEnv() []string {
 		return nil
 	}
 	a := []string{"DRIVE_WRITER_CONTROL=1", "DRIVECLOUD_UPDATE_ADMIN_ORIGIN=" + p.PublicOrigin}
+	if p.Forward.enabled() {
+		a = append(a, "DRIVECLOUD_BOOTSTRAP_ENROLLMENT_ORIGIN=http://localhost:18191")
+	}
 	if p.Backup.Enabled {
 		a = append(a, "DRIVECLOUD_BACKUP_V2_ENROLLMENT=1", "DRIVECLOUD_BACKUP_V2_ORIGIN="+p.PublicOrigin)
 		if p.Backup.VerifiedLoopbackTLS {
@@ -71,7 +74,7 @@ func (p CandidatePlan) envOK(env []string) bool {
 		if !ok {
 			return false
 		}
-		if k != "DRIVE_WRITER_CONTROL" && !strings.HasPrefix(k, "DRIVECLOUD_UPDATE_") && !strings.HasPrefix(k, "DRIVECLOUD_BACKUP_") {
+		if k != "DRIVE_WRITER_CONTROL" && !strings.HasPrefix(k, "DRIVECLOUD_UPDATE_") && !strings.HasPrefix(k, "DRIVECLOUD_BACKUP_") && !strings.HasPrefix(k, "DRIVECLOUD_BOOTSTRAP_") {
 			continue
 		}
 		if value, ok := want[k]; !ok || value != s {
@@ -102,11 +105,11 @@ func (p CandidatePlan) profileFiles() bool {
 	if e != nil || !peerSocket(x, p.UpdatePeerDevice, p.UpdatePeerInode) {
 		return false
 	}
-	return !p.Backup.Enabled || p.backupHostReady(false)
+	return (!p.Backup.Enabled || p.backupHostReady(false)) && (!p.Forward.enabled() || p.Forward.file("/"))
 }
 func (p CandidatePlan) profileRuntime(pid string) bool {
 	if !p.Private {
-		for _, n := range []string{"run/drivecloud-updater/control.sock", "run/drivecloud-backup-policy", "run/drivecloud-backup-stage"} {
+		for _, n := range []string{"run/drivecloud-updater/control.sock", "run/drivecloud-bootstrap-auth/control.sock", "run/drivecloud-backup-policy", "run/drivecloud-backup-stage"} {
 			if _, e := os.Lstat(filepath.Join(pid, "root", n)); !os.IsNotExist(e) {
 				return false
 			}
@@ -131,6 +134,12 @@ func (p CandidatePlan) profileRuntime(pid string) bool {
 	x, e := os.Lstat(filepath.Join(dir, "control.sock"))
 	if e != nil || !peerSocket(x, p.UpdatePeerDevice, p.UpdatePeerInode) {
 		return false
+	}
+	if p.Forward.enabled() {
+		mi, e := boundedText(filepath.Join(pid, "mountinfo"), 2<<20)
+		if e != nil || !p.Forward.file(root) || !exactBindFlags(mi, forwardPeerDir, true) {
+			return false
+		}
 	}
 	if !p.Backup.Enabled {
 		return true

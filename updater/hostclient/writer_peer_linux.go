@@ -78,71 +78,120 @@ func protectedWriterEndpoint(c dcInspect, p OptionsPin, old Observed) (writerEnd
 	return writerEndpoint{dir, path, ds, ss, pid}, nil
 }
 
+const writerWireTimeout = 7 * time.Second
+const writerPostProofTimeout = 15 * time.Second
+
+// Keep the public error text unchanged. Only the explicitly tagged QA
+// provisioner extracts these private stage/duration values for diagnostics.
+type writerCallFailure struct {
+	stage   string
+	elapsed time.Duration
+}
+
+func (e *writerCallFailure) Error() string { return errWriter.Error() }
+func (e *writerCallFailure) Unwrap() error { return errWriter }
+func writerFailure(stage string, start time.Time) error {
+	return &writerCallFailure{stage, time.Since(start)}
+}
+
+// The authenticated frame is not an acknowledgement to our caller. Close its
+// single-shot wire first, then freshly prove the exact same runtime and socket
+// again under a distinct bounded host context. No dispatch path here, no retry.
+// Keep the received-state deadline as strict as before; the slow final ELF
+// checksum must not consume the already completed wire's timeout.
+func finishWriterResponse(ctx, wire context.Context, state WriterState, closeWire func(), prove func(context.Context) error) (WriterState, error) {
+	started := time.Now()
+	if ctx == nil || wire == nil || closeWire == nil || prove == nil || ctx.Err() != nil || wire.Err() != nil {
+		return WriterState{}, writerFailure("wire_deadline_after_frame", started)
+	}
+	closeWire()
+	post, cancel := context.WithTimeout(ctx, writerPostProofTimeout)
+	defer cancel()
+	if post.Err() != nil || prove(post) != nil || post.Err() != nil || ctx.Err() != nil {
+		return WriterState{}, writerFailure("post_identity_unverified", started)
+	}
+	return state, nil
+}
+
 // WriterCall is single-shot. On an uncertain write the caller must reconcile
 // the durable job by status; it must never automatically repeat a release.
 func (d *Docker) WriterCall(ctx context.Context, p OptionsPin, old Observed, kind string, j WriterJob) (WriterState, error) {
-	if os.Geteuid() != 0 || !writerOperation(kind, j) {
-		return WriterState{}, errWriter
+	started := time.Now()
+	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || !writerOperation(kind, j) {
+		return WriterState{}, writerFailure("input", started)
 	}
 	obs, e := d.Observe(ctx, p)
 	if e != nil || obs != old {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("initial_observe", started)
 	}
-	observePeer := func() (writerEndpoint, error) {
-		c, e := d.inspect(ctx, p.CID)
+	observePeer := func(cctx context.Context) (writerEndpoint, error) {
+		c, e := d.inspect(cctx, p.CID)
 		if e != nil {
 			return writerEndpoint{}, errWriter
 		}
 		return protectedWriterEndpoint(c, p, old)
 	}
-	ep, e := observePeer()
+	ep, e := observePeer(ctx)
 	if e != nil {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("initial_peer", started)
 	}
-	alive := func() bool {
-		ep2, e := observePeer()
+	alive := func(cctx context.Context) bool {
+		ep2, e := observePeer(cctx)
 		return e == nil && ep2.pid == ep.pid && ep.path == ep2.path && os.SameFile(ep.ds, ep2.ds) && os.SameFile(ep.ss, ep2.ss)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	// Same wire timeout, same pre-send full Observe and SO_PEERCRED checks.
+	wireStarted := time.Now()
+	wire, cancel := context.WithTimeout(ctx, writerWireTimeout)
 	defer cancel()
 	var dial net.Dialer
-	conn, e := dial.DialContext(ctx, "unix", ep.path)
+	conn, e := dial.DialContext(wire, "unix", ep.path)
 	if e != nil {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("wire_dial", wireStarted)
 	}
 	defer conn.Close()
-	deadline, _ := ctx.Deadline()
+	deadline, _ := wire.Deadline()
 	if conn.SetDeadline(deadline) != nil {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("wire_deadline", wireStarted)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(wire, func() { _ = conn.Close() })
 	defer stop()
 	sock, ok := conn.(*net.UnixConn)
 	if !ok {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("wire_socket", wireStarted)
 	}
 	fd, e := sock.SyscallConn()
 	if e != nil {
-		return WriterState{}, errWriter
+		return WriterState{}, writerFailure("wire_fd", wireStarted)
 	}
 	good := false
 	e = fd.Control(func(v uintptr) {
 		cr, e := syscall.GetsockoptUcred(int(v), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 		good = e == nil && cr != nil && cr.Uid == appUID && cr.Gid == appUID && int(cr.Pid) == ep.pid
 	})
-	if e != nil || !good || !alive() {
-		return WriterState{}, errWriter
+	if e != nil || !good || !alive(wire) {
+		return WriterState{}, writerFailure("wire_peer", wireStarted)
 	}
-	if obs, e = d.Observe(ctx, p); e != nil || obs != old {
-		return WriterState{}, errWriter
+	if obs, e = d.Observe(wire, p); e != nil || obs != old || wire.Err() != nil {
+		return WriterState{}, writerFailure("wire_presend_observe", wireStarted)
 	}
 	state, e := writerExchange(sock, kind, j)
-	if e != nil || !alive() {
-		return WriterState{}, errWriter
+	if e != nil || wire.Err() != nil {
+		return WriterState{}, writerFailure("wire_frame_unverified", wireStarted)
 	}
-	obs, e = d.Observe(ctx, p)
-	if e != nil || obs != old {
-		return WriterState{}, errWriter
-	}
-	return state, nil
+	return finishWriterResponse(ctx, wire, state, func() {
+		// This closes only the already-received single-shot exchange, not
+		// application admission or the durable writer fence.
+		stop()
+		_ = conn.Close()
+		cancel()
+	}, func(post context.Context) error {
+		if !alive(post) {
+			return errWriter
+		}
+		seen, e := d.Observe(post, p)
+		if e != nil || seen != old || !alive(post) {
+			return errWriter
+		}
+		return nil
+	})
 }

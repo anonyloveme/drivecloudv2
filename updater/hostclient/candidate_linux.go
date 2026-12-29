@@ -29,9 +29,10 @@ type CandidatePlan struct {
 	LoopbackPort uint16
 	// Operator-pinned self/egress exclusions for real private workers only.
 	DenyCIDRs, DenyHosts              string
-	PublicOrigin                      string              // exact canonical external admin origin pinned at bootstrap
-	UpdatePeerDevice, UpdatePeerInode uint64              // long-lived socket unit identity
-	Backup                            CandidateBackupCaps // zero except B, never supplied by API
+	PublicOrigin                      string                 // exact canonical external admin origin pinned at bootstrap
+	UpdatePeerDevice, UpdatePeerInode uint64                 // long-lived socket unit identity
+	Forward                           ForwardEnrollmentMount // fixed, private one-time enrollment peer only
+	Backup                            CandidateBackupCaps    // zero except B, never supplied by API
 }
 type CandidatePin struct {
 	Plan CandidatePlan
@@ -77,6 +78,9 @@ func (p CandidatePlan) mounts() []candidateMount {
 	if p.Private {
 		add("/run/drive-worker", "/run/drive-worker", true)
 		add(updatePeerSocket, updatePeerSocket, true)
+		if p.Forward.enabled() {
+			add(forwardPeerDir, forwardPeerDir, true)
+		}
 		if p.Backup.Enabled {
 			add(p.root()+"/backup-policy", "/run/drivecloud-backup-policy", true)
 			add(p.root()+"/backup-stage", "/run/drivecloud-backup-stage", false)
@@ -231,8 +235,7 @@ func (d *Docker) StartCandidate(ctx context.Context, p CandidatePin, verify Cand
 	if e != nil || !p.matches(c) || !candidateCreated(c.State) || d.candidateNetwork(ctx, p, c.State) != nil || d.others(ctx, p.CID, p.Plan.data()) != nil || checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
-	_, e = d.req(ctx, "POST", "/v1.41/containers/"+p.CID+"/start", 204, 0, nil)
-	return e
+	return d.startOnce(ctx, p.CID)
 }
 func (d *Docker) ObserveCandidate(ctx context.Context, p CandidatePin) (Observed, error) {
 	c, e := d.inspect(ctx, p.CID)

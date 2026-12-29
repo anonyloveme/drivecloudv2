@@ -91,3 +91,16 @@ func journal(s tx.State, job string, old, next tx.Identity, snapshot string, pha
 	}
 	return hash(s), nil
 }
+
+func genesisVersion(i tx.Identity) bool {
+	return i.Sequence == 1 && i.Version == "2.0.0" || i.Sequence == 2 && i.Version == "2.0.2"
+}
+
+// Genesis classification must use the actual protected installed genesis identity,
+// not merely an allowed genesis version: ordinary seq2/2.0.2 is a normal update.
+func classifyGenesis(id, base tx.Identity) (bool, error) {
+	if !id.Valid() || !base.Valid() || !genesisVersion(base) || id.Sequence < base.Sequence || id.Sequence == base.Sequence && id != base {
+		return false, errProof
+	}
+	return id == base, nil
+}

@@ -99,3 +99,32 @@ func TestStagedPublicIsNotPublicAdmission(t *testing.T) {
 		t.Fatal("promotion identity")
 	}
 }
+
+func TestGenesisClassificationUsesActualIdentity(t *testing.T) {
+	a, f := ident(1), ident(2)
+	f.Version = "2.0.2"
+	conflict := f
+	conflict.ArtifactSHA256 = h(64, "9")
+	later := ident(3)
+	later.Version = "2.0.3"
+	for _, c := range []struct {
+		name          string
+		id, base      tx.Identity
+		first, reject bool
+	}{
+		{"ordinary-A", a, a, true, false},
+		{"ordinary-A-then-2.0.2", f, a, false, false},
+		{"actual-forward-genesis", f, f, true, false},
+		{"actual-forward-next", later, f, false, false},
+		{"forward-equivocation", conflict, f, false, true},
+		{"forward-regression-to-A", a, f, false, true},
+		{"missing-genesis", f, tx.Identity{}, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first, e := classifyGenesis(c.id, c.base)
+			if first != c.first || (e != nil) != c.reject {
+				t.Fatalf("classification %t %v", first, e)
+			}
+		})
+	}
+}

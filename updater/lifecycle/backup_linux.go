@@ -41,15 +41,19 @@ func trustKey(k string) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func capSelection(old, n tx.Identity, cap approvedCapability, repo, channel, publicKey string) (backuparm.Selection, error) {
+func firstBackupVersion(base, first tx.Identity) bool {
+	return base.Sequence == 1 && base.Version == "2.0.0" && first.Sequence == 2 && first.Version == "2.0.1" || base.Sequence == 2 && base.Version == "2.0.2" && first.Sequence == 3 && first.Version == "2.0.3"
+}
+func capSelection(base, old, n tx.Identity, cap approvedCapability, repo, channel, publicKey string) (backuparm.Selection, error) {
 	bad := backuparm.Selection{}
 	if !old.Valid() || !n.Valid() || n.Schema != old.Schema || n.Sequence <= old.Sequence {
 		return bad, errProof
 	}
-	if cap.Format != 1 || cap.Repository != repo || cap.Channel != channel || !hexN(cap.SignerSHA, 64) || cap.SignerSHA != trustKey(publicKey) || !cap.FirstB.Valid() || cap.FirstB.Sequence != 2 || cap.FirstB.Version != "2.0.1" || !hexN(cap.ProvisionSHA, 64) || cap.FirstB.Schema != old.Schema {
+	if cap.Format != 1 || cap.Repository != repo || cap.Channel != channel || !hexN(cap.SignerSHA, 64) || cap.SignerSHA != trustKey(publicKey) || !cap.FirstB.Valid() || !firstBackupVersion(base, cap.FirstB) || !hexN(cap.ProvisionSHA, 64) || cap.FirstB.Schema != old.Schema {
 		return bad, errProof
 	}
-	if old.Sequence == 1 && n == cap.FirstB {
+	first, e := classifyGenesis(old, base)
+	if e == nil && first && n == cap.FirstB {
 		return backuparm.Selection{Target: n, ProvisionSHA: cap.ProvisionSHA}, nil
 	}
 	// After B DO NOT classify the next signed code as Standard. Exactly the
@@ -79,7 +83,11 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		if decoded(etc+"/backup-capability.json", &a) != nil {
 			return a, z, errProof
 		}
-		sel, e := capSelection(s.Installed, n, a, p.Repository, p.Channel, p.PublicKey)
+		g, first, e := installedGenesis(s.Installed)
+		if e != nil || !first {
+			return a, z, errProof
+		}
+		sel, e := capSelection(g.Identity, s.Installed, n, a, p.Repository, p.Channel, p.PublicKey)
 		return a, sel, e
 	}
 	readApproval := func(x hc.RuntimeIntent, p hc.CandidatePin, o hc.Observed) (approvedProbe, error) {
