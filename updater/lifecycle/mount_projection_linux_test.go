@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	up "telecloud/updater"
+	tx "telecloud/updater/transaction"
 	"testing"
 )
 
@@ -38,5 +39,45 @@ func TestProjectionRequestStrict(t *testing.T) {
 	r.Nonce = ""
 	if validProjectionRequest(r, 101) {
 		t.Fatal("nonce")
+	}
+}
+
+func TestProjectionStateChain(t *testing.T) {
+	mk := func(n uint64, v, c string) tx.Identity {
+		return tx.Identity{Sequence: n, Version: v, Commit: strings.Repeat(c, 40), Schema: 1, ManifestSHA256: strings.Repeat(c, 64), ArtifactSHA256: strings.Repeat(c, 64), ArtifactBytes: 1024}
+	}
+	a, b, c, d := mk(2, "2.0.2", "a"), mk(8, "2.0.8", "b"), mk(9, "2.0.9", "c"), mk(10, "2.0.10", "d")
+	j1, j2, j3 := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32)
+	proof := func(i tx.Identity) (tx.Identity, string, error) {
+		switch i {
+		case b:
+			return a, j1, nil
+		case c:
+			return b, j2, nil
+		default:
+			return tx.Identity{}, "", errProof
+		}
+	}
+	bad := func(i tx.Identity) (tx.Identity, string, error) { return tx.Identity{}, "", errProof }
+	state := func(inst, high tx.Identity, j *tx.Job) tx.State {
+		return tx.State{Format: 1, Revision: 1, Installed: inst, Highest: high, Job: j}
+	}
+	job := func(id string, old, next tx.Identity, ph tx.Phase) *tx.Job {
+		return &tx.Job{ID: id, Old: old, Next: next, Phase: ph}
+	}
+	for _, v := range []tx.State{state(a, a, nil), state(a, b, job(j1, a, b, tx.Accepted)), state(b, b, job(j1, a, b, tx.Complete)), state(b, c, job(j2, b, c, tx.Accepted)), state(c, c, job(j2, b, c, tx.Complete)), state(c, d, job(j3, c, d, tx.RolledBack))} {
+		if !projectionStateAccepted(v, a, b, proof) {
+			t.Fatal("valid state rejected", v)
+		}
+	}
+	bogus := b
+	bogus.Commit = strings.Repeat("d", 40)
+	for _, v := range []tx.State{state(bogus, bogus, nil), state(a, c, job(j2, a, c, tx.Accepted)), state(c, c, job(j1, a, c, tx.Complete)), state(d, d, nil)} {
+		if projectionStateAccepted(v, a, b, proof) {
+			t.Fatal("bogus state accepted")
+		}
+	}
+	if projectionStateAccepted(state(b, b, nil), a, b, bad) {
+		t.Fatal("uncompleted firstB")
 	}
 }

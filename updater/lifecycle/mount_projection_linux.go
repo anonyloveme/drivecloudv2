@@ -62,6 +62,79 @@ func validProjectionRequest(r projectionRequest, now int64) bool {
 	return false
 }
 
+// The stock promoted-runtime index and hash-chained Complete record anchor
+// each subsequent generation. Neither an input identity nor a version label
+// alone is sufficient. Read only the protected runtime intent metadata.
+func completedProjectionParent(st *tx.DiskStore, i tx.Identity) (tx.Identity, string, error) {
+	var no tx.Identity
+	b, e := hc.PriorRuntime(i)
+	if e != nil || b.Identity != i {
+		return no, "", errProof
+	}
+	const jobs = "/var/lib/drivecloud-updater/jobs"
+	job := filepath.Base(filepath.Dir(filepath.Dir(b.Data.Path)))
+	if !hexN(job, 32) || b.Data.Path != filepath.Join(jobs, job, "snapshot", "candidate") {
+		return no, "", errProof
+	}
+	raw, e := readFirstBProtected(filepath.Join(jobs, job, "runtime-intent.json"), 65536)
+	var v hc.RuntimeIntent
+	if e != nil || up.CanonicalDecode(raw, &v) != nil || v.Job != job || v.Next != i || !v.Old.Identity.Valid() || v.Artifact.Transaction != job || v.Artifact.SHA256 != i.ArtifactSHA256 || st.WasCompleted(job, v.Old.Identity, i) != nil {
+		return no, "", errProof
+	}
+	return v.Old.Identity, job, nil
+}
+func projectionStateAccepted(s tx.State, base, first tx.Identity, completed func(tx.Identity) (tx.Identity, string, error)) bool {
+	if !s.Installed.Valid() || !s.Highest.Valid() || !base.Valid() || !first.Valid() || base.Schema != first.Schema || base.Sequence >= first.Sequence || s.Installed.Schema != base.Schema || s.Highest.Schema != base.Schema {
+		return false
+	}
+	if s.Job != nil {
+		j := s.Job
+		if !hexN(j.ID, 32) || !j.Old.Valid() || !j.Next.Valid() || j.Old.Schema != base.Schema || j.Next.Schema != base.Schema || j.Next.Sequence <= j.Old.Sequence || j.Next != s.Highest {
+			return false
+		}
+		if j.Phase == tx.Complete {
+			if s.Installed != j.Next {
+				return false
+			}
+		} else if s.Installed != j.Old {
+			return false
+		}
+		if j.Old == base {
+			if j.Next != first {
+				return false
+			}
+		} else if j.Old.Sequence < first.Sequence || j.Old.Sequence == first.Sequence && j.Old != first {
+			return false
+		}
+	} else if s.Highest != s.Installed {
+		return false
+	}
+	if s.Installed == base {
+		return s.Job == nil || s.Job.Old == base && s.Job.Next == first && s.Job.Phase != tx.Complete
+	}
+	if s.Installed.Sequence < first.Sequence || s.Installed.Sequence == first.Sequence && s.Installed != first || completed == nil {
+		return false
+	}
+	i := s.Installed
+	for n := 0; n < 4096; n++ {
+		old, job, e := completed(i)
+		if e != nil || !old.Valid() || !hexN(job, 32) || old.Schema != base.Schema || old.Sequence >= i.Sequence {
+			return false
+		}
+		if n == 0 && s.Job != nil && s.Job.Phase == tx.Complete && (s.Job.ID != job || s.Job.Old != old) {
+			return false
+		}
+		if i == first {
+			return old == base
+		}
+		if old.Sequence < first.Sequence || old.Sequence == first.Sequence && old != first {
+			return false
+		}
+		i = old
+	}
+	return false
+}
+
 // No request may supply a filesystem path, executable, identity or command.
 // The root extension and stock hash-chained transaction store supply authority.
 func currentProjectionBinding(st *tx.DiskStore) (projectionBinding, error) {
@@ -81,10 +154,7 @@ func currentProjectionBinding(st *tx.DiskStore) (projectionBinding, error) {
 	if e != nil {
 		return no, errProof
 	}
-	if s.Installed != x.Base && s.Installed != x.FirstB {
-		return no, errProof
-	}
-	if s.Job != nil && (s.Job.Old != x.Base || s.Job.Next != x.FirstB) {
+	if !projectionStateAccepted(s, x.Base, x.FirstB, func(i tx.Identity) (tx.Identity, string, error) { return completedProjectionParent(st, i) }) {
 		return no, errProof
 	}
 	raw, e := readFirstBProtected(firstBExtensionPath, 65536)
