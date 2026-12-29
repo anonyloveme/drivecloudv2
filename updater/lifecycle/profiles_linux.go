@@ -166,7 +166,7 @@ func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, er
 		return t, rr, nil
 	}
 	ns := b.NoSendRuntime{Docker: m.H.Docker, Store: st, Previous: prior, Signed: signature, Evidence: m.inheritedEvidence}
-	carry, e := b.NewCarry(b.CarryConfig{Daemon: approvedDockerMountPeer, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
+	carry, e := b.NewCarry(b.CarryConfig{Daemon: approvedDockerMountPeer, HostMount: cfg.HostMount, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
 		v, e := ns.PinCurrentQualification(ctx, f)
 		if e != nil || !v.PreviousArmed {
 			return v, e

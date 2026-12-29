@@ -110,6 +110,9 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		_, sel, e := find(n)
 		return sel, e
 	}, Docker: m.H.Docker, Store: st}
+	if m.H.Docker.MountProjectionProvider != nil {
+		cfg.HostMount = hostBackupMountProvider(st)
+	}
 	cfg.Review = func(c context.Context, x hc.RuntimeIntent, p hc.CandidatePin, o hc.Observed, r hc.PromotionReceipt) (hc.ExplicitBackupReview, hostbackup.Trust, hostbackup.ReleaseReceipt, error) {
 		var tr hostbackup.Trust
 		var rel hostbackup.ReleaseReceipt
