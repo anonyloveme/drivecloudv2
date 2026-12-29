@@ -1,0 +1,13 @@
+# Register identical filename on default master so dispatch API/UI can reach
+# reviewed frozen-engine workflow. No secrets, write tokens, or release steps.
+name: DriveCloud auto v1 no-production-key rehearsal
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  inert:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo 'This registration stub cannot run release logic. Select the frozen engine ref.'
+          exit 1
