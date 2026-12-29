@@ -325,6 +325,63 @@ func completedForward(p up.Policy, prior []byte) (ForwardRecord, error) {
 	}
 	return rec, nil
 }
+
+// ForwardCapabilityAnchor authenticates the actual completed/open forward bootstrap without changing its immutable actor profile or transaction state.
+func ForwardCapabilityAnchor(expectedHostSHA string, observedUnix int64) (ForwardRecord, string, string, error) {
+	var bad ForwardRecord
+	pol, prior, e := pins()
+	if e != nil {
+		return bad, "", "", e
+	}
+	rec, e := completedForward(pol, prior)
+	if e != nil {
+		return bad, "", "", e
+	}
+	// The genuine first-party enrollment bound the exact signed7 context.
+	// Anchor the preceding host receipt to that context, not a caller-selected archive.
+	q, e := ReadForwardPlan(rec.PlanSHA)
+	if e != nil || ActiveForwardPlanFile() != ForwardPlanFileV3 || !hash64(expectedHostSHA) {
+		return bad, "", "", errStartup
+	}
+	ctx, e := pinnedRoot("/etc/drivecloud-updater/forward-enrollment-context-v3.json", q.EnrollmentPlanSHA, 65536)
+	if e != nil {
+		return bad, "", "", e
+	}
+	pin, e := rootRead("/etc/drivecloud-updater/forward-enrollment-context-v3.sha256", 65, 0400)
+	if e != nil || string(pin) != q.EnrollmentPlanSHA+"\n" {
+		return bad, "", "", errStartup
+	}
+	var old struct {
+		Format                 int
+		HostCompatibilityV5SHA string
+		Runtime                struct{ Identity tx.Identity }
+	}
+	if json.Unmarshal(ctx, &old) != nil || old.Format != 4 || old.HostCompatibilityV5SHA != expectedHostSHA || old.Runtime.Identity != rec.Target {
+		return bad, "", "", errStartup
+	}
+	raw, e := rootRead(ForwardReceipt, 32768, 0400)
+	if e != nil {
+		return bad, "", "", e
+	}
+	var checked ForwardRecord
+	if up.CanonicalDecode(raw, &checked) != nil || checked != rec {
+		return bad, "", "", errStartup
+	}
+	op, e := rootRead(ForwardOpenIntent, 32768, 0400)
+	if e != nil {
+		return bad, "", "", e
+	}
+	opened, e := rootRead(ForwardOpenReceipt, 32768, 0400)
+	var z openIntent
+	if e != nil || !bytes.Equal(op, opened) || up.CanonicalDecode(opened, &z) != nil || z.Format != 1 || z.Identity != rec.Target || len(z.Job) != 32 || z.Issued < rec.ObservedUnix || z.Issued > observedUnix || observedUnix > time.Now().Unix() {
+		return bad, "", "", errStartup
+	}
+	jid, e := hex.DecodeString(z.Job)
+	if e != nil || len(jid) != 16 || hex.EncodeToString(jid) != z.Job || z.Job == strings.Repeat("0", 32) {
+		return bad, "", "", errStartup
+	}
+	return rec, digest(raw), digest(opened), nil
+}
 func openForward(p up.Policy, prior []byte) (store *tx.DiskStore, st tx.State, err error) {
 	d := forwardLayout()
 	if d.directories(false) != nil {

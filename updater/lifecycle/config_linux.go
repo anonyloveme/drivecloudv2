@@ -187,6 +187,11 @@ func (p Profile) gold(private, vault bool) ([]byte, string, error) {
 	}
 	if vault {
 		file, sha = "backup-template.json", p.BackupTemplateSHA
+		if x, _, enabled, e := firstBExtension(p); e != nil {
+			return nil, "", e
+		} else if enabled {
+			sha = x.TemplateSHA
+		}
 	}
 	b, e := blob(etc+"/"+file, 512<<10)
 	if e != nil || !hexN(sha, 64) {
