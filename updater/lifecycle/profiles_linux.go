@@ -38,7 +38,11 @@ func (m *Manager) profileSource(c context.Context, old, next tx.Identity) (appro
 		return a, nilsel, errProof
 	}
 	pol, e := up.LoadTrustedPolicy(etc + "/policy.json")
-	if e != nil || decoded(etc+"/backup-capability.json", &a) != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || !firstBackupVersion(g.Identity, a.FirstB) || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
+	if e != nil {
+		return a, nilsel, e
+	}
+	a, extended, e := capabilityFor(m.Policy, g.Identity)
+	if e != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || (!firstBackupVersion(g.Identity, a.FirstB) && !extended) || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
 		return a, nilsel, errProof
 	}
 	first, e := classifyGenesis(old, g.Identity)
@@ -162,7 +166,7 @@ func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, er
 		return t, rr, nil
 	}
 	ns := b.NoSendRuntime{Docker: m.H.Docker, Store: st, Previous: prior, Signed: signature, Evidence: m.inheritedEvidence}
-	carry, e := b.NewCarry(b.CarryConfig{Daemon: approvedDockerMountPeer, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
+	carry, e := b.NewCarry(b.CarryConfig{Daemon: approvedDockerMountPeer, HostMount: cfg.HostMount, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
 		v, e := ns.PinCurrentQualification(ctx, f)
 		if e != nil || !v.PreviousArmed {
 			return v, e

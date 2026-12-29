@@ -44,12 +44,12 @@ func trustKey(k string) string {
 func firstBackupVersion(base, first tx.Identity) bool {
 	return base.Sequence == 1 && base.Version == "2.0.0" && first.Sequence == 2 && first.Version == "2.0.1" || base.Sequence == 2 && base.Version == "2.0.2" && first.Sequence == 3 && first.Version == "2.0.3"
 }
-func capSelection(base, old, n tx.Identity, cap approvedCapability, repo, channel, publicKey string) (backuparm.Selection, error) {
+func capSelection(base, old, n tx.Identity, cap approvedCapability, repo, channel, publicKey string, extended bool) (backuparm.Selection, error) {
 	bad := backuparm.Selection{}
 	if !old.Valid() || !n.Valid() || n.Schema != old.Schema || n.Sequence <= old.Sequence {
 		return bad, errProof
 	}
-	if cap.Format != 1 || cap.Repository != repo || cap.Channel != channel || !hexN(cap.SignerSHA, 64) || cap.SignerSHA != trustKey(publicKey) || !cap.FirstB.Valid() || !firstBackupVersion(base, cap.FirstB) || !hexN(cap.ProvisionSHA, 64) || cap.FirstB.Schema != old.Schema {
+	if cap.Format != 1 || cap.Repository != repo || cap.Channel != channel || !hexN(cap.SignerSHA, 64) || cap.SignerSHA != trustKey(publicKey) || !cap.FirstB.Valid() || (!firstBackupVersion(base, cap.FirstB) && !extended) || !hexN(cap.ProvisionSHA, 64) || cap.FirstB.Schema != old.Schema {
 		return bad, errProof
 	}
 	first, e := classifyGenesis(old, base)
@@ -80,14 +80,16 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		// Signed seq2 B has an approved, different hardware/resource profile.
 		// An absent or altered record is never permission to install with less
 		// protection (and never permission to send a Telegram document).
-		if decoded(etc+"/backup-capability.json", &a) != nil {
-			return a, z, errProof
-		}
+
 		g, first, e := installedGenesis(s.Installed)
 		if e != nil || !first {
 			return a, z, errProof
 		}
-		sel, e := capSelection(g.Identity, s.Installed, n, a, p.Repository, p.Channel, p.PublicKey)
+		a, extended, e := capabilityFor(m.Policy, g.Identity)
+		if e != nil {
+			return a, z, e
+		}
+		sel, e := capSelection(g.Identity, s.Installed, n, a, p.Repository, p.Channel, p.PublicKey, extended)
 		return a, sel, e
 	}
 	readApproval := func(x hc.RuntimeIntent, p hc.CandidatePin, o hc.Observed) (approvedProbe, error) {
@@ -108,6 +110,9 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		_, sel, e := find(n)
 		return sel, e
 	}, Docker: m.H.Docker, Store: st}
+	if m.H.Docker.MountProjectionProvider != nil {
+		cfg.HostMount = hostBackupMountProvider(st)
+	}
 	cfg.Review = func(c context.Context, x hc.RuntimeIntent, p hc.CandidatePin, o hc.Observed, r hc.PromotionReceipt) (hc.ExplicitBackupReview, hostbackup.Trust, hostbackup.ReleaseReceipt, error) {
 		var tr hostbackup.Trust
 		var rel hostbackup.ReleaseReceipt

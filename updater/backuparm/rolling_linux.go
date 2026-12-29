@@ -50,6 +50,7 @@ type CarryFacts struct {
 	RetiredJob, RetirementReceiptSHA string
 }
 type CarryConfig struct {
+	HostMount    func(context.Context, HostMountRequest) error
 	ObservePrior func(context.Context, CarryFacts) (CarryFacts, error)
 	Daemon       func(context.Context) (DockerMountPeer, error)
 	// Routes must reject an unknown target. Resolve must derive target privileges
@@ -83,7 +84,7 @@ func NewCarry(c CarryConfig) (*CarryBoundary, error) {
 		return nil, ErrUnavailable
 	}
 	w := &CarryBoundary{Cfg: c, roots: roots{operatorBase, jobsBase}, poolRoot: poolDir}
-	b, e := New(Config{Daemon: c.Daemon, Select: func(_ context.Context, n tx.Identity) (Selection, error) {
+	b, e := New(Config{Daemon: c.Daemon, HostMount: c.HostMount, Select: func(_ context.Context, n tx.Identity) (Selection, error) {
 		if w.selection.Target != n {
 			return Selection{}, ErrUnavailable
 		}
@@ -354,13 +355,28 @@ func (w *CarryBoundary) stage(c context.Context, p Pool, s CarrySelection, f Car
 		if er != io.EOF || len(names) > 0 {
 			return ErrUnavailable
 		}
-		tree, ex := unix.OpenTree(int(src.Fd()), "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
-		if ex != nil {
-			return ErrUnavailable
-		}
-		defer unix.Close(tree)
-		if unix.MoveMount(tree, "", int(dst.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH) != nil {
-			return ErrUnavailable
+		if w.Cfg.HostMount != nil {
+			// Write the same canonical carry facts before the host helper.
+			// If this record exists but the mount is absent, an interruption
+			// is ambiguous: retain the evidence and refuse automatic replay.
+			_, readErr := readFixed(newDir, "carry.json", 16384)
+			if !os.IsNotExist(readErr) {
+				return ErrUnavailable
+			}
+			rec, _ := json.Marshal(carryRecord{s.Target, s.PoolSHA, f, f.NextSlot, pin})
+			if storedRoot(newDir, "carry.json", rec) != nil ||
+				w.Cfg.HostMount(c, HostMountRequest{Kind: HostMountCarry, Target: s.Target}) != nil || c.Err() != nil {
+				return ErrUnavailable
+			}
+		} else {
+			tree, ex := unix.OpenTree(int(src.Fd()), "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
+			if ex != nil {
+				return ErrUnavailable
+			}
+			defer unix.Close(tree)
+			if unix.MoveMount(tree, "", int(dst.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH) != nil {
+				return ErrUnavailable
+			}
 		}
 		raw, e = mi()
 		if e != nil {
@@ -373,8 +389,18 @@ func (w *CarryBoundary) stage(c context.Context, p Pool, s CarrySelection, f Car
 		return ErrUnavailable
 	}
 	dst.Close()
-	if uint64(ds.Dev) != pin.Dev || ds.Ino != pin.Ino || mid == pin.MountID {
+	if uint64(ds.Dev) != pin.Dev || ds.Ino != pin.Ino || mid == pin.MountID ||
+		(w.Cfg.HostMount != nil && (!w.base.finalView(c, named, pin.Dev, pin.Ino) || checkData(gp, int(src.Fd()), true, sr) != nil)) {
 		return ErrUnavailable
+	}
+	if w.Cfg.HostMount != nil {
+		// Before creating a provision, independently re-read the unchanged
+		// write-ahead authority; never bless an unaccounted existing mount.
+		rec, _ := json.Marshal(carryRecord{s.Target, s.PoolSHA, f, f.NextSlot, pin})
+		saved, err := readFixed(newDir, "carry.json", 16384)
+		if err != nil || !bytes.Equal(saved, rec) {
+			return ErrUnavailable
+		}
 	}
 	gp.StageMountID = mid
 	old, ex := readFixed(newDir, "provision.json", 8192)

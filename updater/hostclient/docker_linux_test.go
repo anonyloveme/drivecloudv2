@@ -75,7 +75,7 @@ func fixture(t *testing.T) *runtimeFixture {
 		r.URL.Scheme = "http"
 		r.URL.Host = strings.TrimPrefix(f.sv.URL, "http://")
 		return http.DefaultTransport.RoundTrip(r)
-	})}, p}
+	})}, p, nil}
 	t.Cleanup(f.sv.Close)
 	return f
 }

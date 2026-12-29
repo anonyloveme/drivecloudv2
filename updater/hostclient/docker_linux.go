@@ -34,6 +34,8 @@ var runtimeName = regexp.MustCompile("^/drivecloud-v2-[a-z][a-z0-9-]{1,64}$")
 type Docker struct {
 	client *http.Client
 	proc   string
+	// MountProjectionProvider is set exactly once by the protected normal updater.
+	MountProjectionProvider MountProjectionProvider
 }
 
 func securedSocket(path string) bool {
@@ -91,7 +93,7 @@ func NewDocker() (*Docker, error) {
 		}
 		return conn, nil
 	}}
-	return &Docker{&http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, "/proc"}, nil
+	return &Docker{&http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, "/proc", nil}, nil
 }
 func (d *Docker) req(ctx context.Context, method, path string, expect int, max int64, body io.Reader) ([]byte, error) {
 	return d.request(ctx, method, path, expect, max, body, false)
@@ -329,6 +331,9 @@ func overlaps(a, b string) bool {
 	return a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 func (d *Docker) others(ctx context.Context, except, data string) error {
+	if d.MountProjectionProvider != nil {
+		return d.projectedMountAliases(ctx, except, data, "", nil, false, true)
+	}
 	b, e := d.req(ctx, "GET", "/v1.41/containers/json?all=1", 200, 4<<20, nil)
 	if e != nil {
 		return e
