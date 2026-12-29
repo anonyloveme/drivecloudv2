@@ -134,6 +134,10 @@ func (d *Docker) mountAliases(ctx context.Context, b RuntimeBinding) error {
 	if e != nil {
 		return e
 	}
+	raw, e = d.resolveListVolumeSources(ctx, raw)
+	if e != nil {
+		return e
+	}
 	var rows []struct {
 		ID, State string
 		Mounts    []dcMount

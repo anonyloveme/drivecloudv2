@@ -877,6 +877,10 @@ func (d *Docker) ProveSingleRuntime(ctx context.Context, x RuntimeIntent, o Obse
 	if e != nil {
 		return e
 	}
+	raw, e = d.resolveListVolumeSources(ctx, raw)
+	if e != nil {
+		return e
+	}
 	var rows []struct {
 		ID, State string
 		Names     []string
