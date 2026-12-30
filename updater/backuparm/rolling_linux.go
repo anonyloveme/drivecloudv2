@@ -331,7 +331,7 @@ func (w *CarryBoundary) stage(c context.Context, p Pool, s CarrySelection, f Car
 	now := time.Now().Unix()
 	gp := Provision{Version: 1, Purpose: "dedicated-release-B-staging", Target: s.Target, DBPath: f.Current.Data.Path, DBDev: f.Current.Data.Dev, DBInode: f.Current.Data.Ino, StageDev: pin.Dev, StageInode: pin.Ino, StageMountID: pin.MountID, NamespaceDev: p.NSDev, NamespaceInode: p.NSIno, CapacityBytes: pin.Capacity, DBMaxBytes: p.DBMax, WALReserveBytes: p.WALReserve, ChunkBytes: p.Chunk, Issued: now - 1, Expires: now + 23*3600}
 	// Check actual originating volume/quota/WAL reserve, not configuration alone.
-	if !gp.valid(s.Target, now) || checkData(gp, int(src.Fd()), true, sr) != nil {
+	if !gp.valid(s.Target, now) || checkDataStrict(gp, int(src.Fd()), true, sr) != nil {
 		return ErrUnavailable
 	}
 	raw, e := mi()
@@ -390,7 +390,7 @@ func (w *CarryBoundary) stage(c context.Context, p Pool, s CarrySelection, f Car
 	}
 	dst.Close()
 	if uint64(ds.Dev) != pin.Dev || ds.Ino != pin.Ino || mid == pin.MountID ||
-		(w.Cfg.HostMount != nil && (!w.base.finalView(c, named, pin.Dev, pin.Ino) || checkData(gp, int(src.Fd()), true, sr) != nil)) {
+		(w.Cfg.HostMount != nil && (!w.base.finalView(c, named, pin.Dev, pin.Ino) || checkDataStrict(gp, int(src.Fd()), true, sr) != nil)) {
 		return ErrUnavailable
 	}
 	if w.Cfg.HostMount != nil {

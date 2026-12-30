@@ -195,6 +195,20 @@ func mountID(raw []byte, path string) (uint64, error) {
 	}
 	return id, nil
 }
+
+// Preserve strict single-row handling. The only second-row case is a proven
+// protected supervisor projection. PID 1 and dockerd lookups remain strict.
+func supervisorMountID(raw []byte, path string, pid int, expected tx.Identity) (uint64, error) {
+	id, e := mountID(raw, path)
+	if e == nil {
+		return id, nil
+	}
+	id, e = hc.ProjectedMountID(raw, path, pid, expected)
+	if e != nil {
+		return 0, ErrUnavailable
+	}
+	return id, nil
+}
 func mi() ([]byte, error) {
 	f, e := os.Open("/proc/self/mountinfo")
 	if e != nil {
@@ -244,13 +258,16 @@ func statns(p Provision) bool {
 	var n unix.Stat_t
 	return unix.Stat("/proc/self/ns/mnt", &n) == nil && uint64(n.Dev) == p.NamespaceDev && n.Ino == p.NamespaceInode
 }
-func validateVolume(base string, p Provision, fd int, dfd int, fresh bool) (uint64, error) {
+func validateVolume(base string, p Provision, fd int, dfd int, fresh bool, allowProjection bool) (uint64, error) {
 	var a, vol, data, root unix.Stat_t
 	raw, e := mi()
 	if e != nil || !statns(p) || unix.Fstat(fd, &vol) != nil || unix.Lstat(filepath.Join(base, "volume"), &a) != nil || a.Dev != vol.Dev || a.Ino != vol.Ino || vol.Uid != 65532 || vol.Gid != 65532 || vol.Mode&07777 != 0700 || uint64(vol.Dev) != p.StageDev || vol.Ino != p.StageInode || unix.Fstat(dfd, &data) != nil || uint64(data.Dev) != p.DBDev || data.Ino != p.DBInode || unix.Stat("/", &root) != nil || root.Dev == vol.Dev {
 		return 0, ErrUnavailable
 	}
 	id, e := mountID(raw, filepath.Join(base, "volume"))
+	if e != nil && allowProjection {
+		id, e = supervisorMountID(raw, filepath.Join(base, "volume"), os.Getpid(), p.Target)
+	}
 	size, free, t, er := fspace(fd)
 	_, dbfree, _, de := fspace(dfd)
 	if e != nil || id != p.StageMountID || er != nil || de != nil || size != p.CapacityBytes || t != unix.EXT4_SUPER_MAGIC && t != unix.XFS_SUPER_MAGIC || free < 64<<20 || fresh && free < 3*p.DBMaxBytes+(64<<20) || dbfree < p.WALReserveBytes {
@@ -259,6 +276,12 @@ func validateVolume(base string, p Provision, fd int, dfd int, fresh bool) (uint
 	return id, nil
 }
 func checkData(p Provision, fd int, fresh bool, base string) error {
+	return checkDataMode(p, fd, fresh, base, true)
+}
+func checkDataStrict(p Provision, fd int, fresh bool, base string) error {
+	return checkDataMode(p, fd, fresh, base, false)
+}
+func checkDataMode(p Provision, fd int, fresh bool, base string, allowProjection bool) error {
 	full, e := filepath.EvalSymlinks(p.DBPath)
 	if e != nil || full != p.DBPath {
 		return ErrUnavailable
@@ -268,7 +291,7 @@ func checkData(p Provision, fd int, fresh bool, base string) error {
 		return ErrUnavailable
 	}
 	defer unix.Close(df)
-	_, e = validateVolume(base, p, fd, df, fresh)
+	_, e = validateVolume(base, p, fd, df, fresh, allowProjection)
 	return e
 }
 func cleanVolume(fd int) bool {
@@ -440,7 +463,7 @@ func provision(c context.Context, b *Boundary, l *lease, job string) (hc.Candida
 	if e != nil {
 		return no, e
 	}
-	id, isMounted := mountID(raw, stage)
+	id, isMounted := supervisorMountID(raw, stage, os.Getpid(), p.Target)
 	if isMounted != nil {
 		// Refuse to mount over an unexpected existing mount or nonempty directory.
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -473,7 +496,7 @@ func provision(c context.Context, b *Boundary, l *lease, job string) (hc.Candida
 		if e != nil {
 			return no, e
 		}
-		id, isMounted = mountID(raw, stage)
+		id, isMounted = supervisorMountID(raw, stage, os.Getpid(), p.Target)
 	}
 	dest, ds, e := checkedDir(stage, 65532, 65532, 0700)
 	if e != nil || isMounted != nil {

@@ -4,6 +4,9 @@ package backuparm
 
 import (
 	"golang.org/x/sys/unix"
+	"os"
+	"strings"
+	tx "telecloud/updater/transaction"
 	"testing"
 )
 
@@ -49,5 +52,26 @@ func TestHostMountSameDirectory(t *testing.T) {
 		if sameDir(x, z, 65532, 65532, 0700) {
 			t.Fatal("mutated identity accepted")
 		}
+	}
+}
+
+// The selected future transaction may not qualify the mounted first-B pool
+// source. Both strict Carry checks and the guarded helper reject it before a
+// durable host mount can be dispatched.
+func TestFutureCarryCannotResolveProjectedSource(t *testing.T) {
+	path := "/var/lib/drivecloud-updater/backup-v2/pools/" + strings.Repeat("a", 32) + "/slot1/volume"
+	raw := []byte("34 20 7:0 / " + path + " rw,nosuid,nodev,noexec,relatime shared:55 master:51 - ext4 /dev/loop0 rw\n35 21 7:0 / " + path + " rw,nosuid,nodev,noexec,relatime shared:56 master:51 - ext4 /dev/loop0 rw\n")
+	future := tx.Identity{Sequence: 9, Version: "2.0.9", Commit: strings.Repeat("b", 40), Schema: 1, ManifestSHA256: strings.Repeat("c", 64), ArtifactSHA256: strings.Repeat("d", 64), ArtifactBytes: 128}
+	if !future.Valid() {
+		t.Fatal("invalid fixture")
+	}
+	if _, e := mountID(raw, path); e == nil {
+		t.Fatal("strict carry accepted duplicate")
+	}
+	if _, e := supervisorMountID(raw, path, os.Getpid(), future); e == nil {
+		t.Fatal("future carry accepted first-B projection")
+	}
+	if _, e := supervisorMountID(raw, path, os.Getpid(), tx.Identity{}); e == nil {
+		t.Fatal("host carry helper accepted duplicate")
 	}
 }

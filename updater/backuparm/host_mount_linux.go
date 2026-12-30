@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"telecloud/backupwire"
+	tx "telecloud/updater/transaction"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -128,7 +129,7 @@ func exactFlock(raw []byte, pid int, z unix.Stat_t) bool {
 	}
 	return false
 }
-func (s hostMountScope) volume(base string, p Provision, fresh bool) (*os.File, error) {
+func (s hostMountScope) volume(base string, p Provision, fresh, allowProjection bool) (*os.File, error) {
 	if p.NamespaceDev != uint64(s.parentNS.Dev) || p.NamespaceInode != s.parentNS.Ino {
 		return nil, ErrUnavailable
 	}
@@ -138,6 +139,9 @@ func (s hostMountScope) volume(base string, p Provision, fresh bool) (*os.File, 
 		return nil, e
 	}
 	id, e := mountID(raw, path)
+	if e != nil && allowProjection {
+		id, e = supervisorMountID(raw, path, s.supervisor, p.Target)
+	}
 	if e != nil || id != p.StageMountID {
 		return nil, ErrUnavailable
 	}
@@ -165,7 +169,7 @@ func (s hostMountScope) volume(base string, p Provision, fresh bool) (*os.File, 
 	hp.NamespaceDev = uint64(s.hostNS.Dev)
 	hp.NamespaceInode = s.hostNS.Ino
 	hp.StageMountID = id
-	if checkData(hp, int(f.Fd()), fresh, base) != nil {
+	if checkDataStrict(hp, int(f.Fd()), fresh, base) != nil {
 		f.Close()
 		return nil, ErrUnavailable
 	}
@@ -176,14 +180,14 @@ func (s hostMountScope) noMount(path string) bool {
 	p, pe := hostMountInfo(s.supervisor)
 	return e == nil && pe == nil && exactNoMount(raw, path) && exactNoMount(p, path)
 }
-func (s hostMountScope) mounted(path string, src unix.Stat_t) (uint64, bool) {
+func (s hostMountScope) mounted(path string, src unix.Stat_t, expected tx.Identity) (uint64, bool) {
 	raw, e := mi()
 	p, pe := hostMountInfo(s.supervisor)
 	if e != nil || pe != nil {
 		return 0, false
 	}
 	id, e := mountID(raw, path)
-	_, pe = mountID(p, path)
+	_, pe = supervisorMountID(p, path, s.supervisor, expected)
 	var z unix.Stat_t
 	a, ae := s.parentStat(path)
 	return id, e == nil && pe == nil && ae == nil && unix.Lstat(path, &z) == nil && sameDir(z, src, 65532, 65532, 0700) && sameDir(a, src, 65532, 65532, 0700) && s.current() && peerView(s.peer, path, uint64(src.Dev), src.Ino)
@@ -193,7 +197,7 @@ func (s hostMountScope) restored(path string, old unix.Stat_t) bool {
 	a, e := s.parentStat(path)
 	return e == nil && unix.Lstat(path, &z) == nil && sameDir(z, old, 0, 0, 0700) && sameDir(a, old, 0, 0, 0700) && s.noMount(path) && peerRestored(s.peer, path, old) && s.current()
 }
-func (s hostMountScope) move(ctx context.Context, src *os.File, path string, probe bool, lockPath string) (ret error) {
+func (s hostMountScope) move(ctx context.Context, src *os.File, path string, probe bool, lockPath string, expected tx.Identity) (ret error) {
 	var orig unix.Stat_t
 	if !s.current() || !s.noMount(path) || !s.locked(lockPath) || ctx.Err() != nil || unix.Fstat(int(src.Fd()), &orig) != nil {
 		return ErrUnavailable
@@ -252,7 +256,7 @@ func (s hostMountScope) move(ctx context.Context, src *os.File, path string, pro
 	}
 	mounted = true
 	var ok bool
-	ownID, ok = s.mounted(path, orig)
+	ownID, ok = s.mounted(path, orig, expected)
 	if !ok || ctx.Err() != nil || !s.locked(lockPath) {
 		return ErrUnavailable
 	}
@@ -305,7 +309,7 @@ func (s hostMountScope) carryVolume(req HostMountRequest, a *HostMountCarryAutho
 	if !gp.valid(req.Target, now) {
 		return nil, "", ErrUnavailable
 	}
-	src, e := s.volume(sr, gp, true)
+	src, e := s.volume(sr, gp, true, false)
 	return src, filepath.Join(nd, "volume"), e
 }
 
@@ -350,7 +354,7 @@ func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID i
 			return e
 		}
 		defer src.Close()
-		return s.move(ctx, src, path, false, filepath.Join(filepath.Dir(src.Name()), "reserve.lock"))
+		return s.move(ctx, src, path, false, filepath.Join(filepath.Dir(src.Name()), "reserve.lock"), tx.Identity{})
 	}
 	if req.Kind != HostMountVisibility && req.Kind != HostMountStage {
 		return ErrUnavailable
@@ -373,13 +377,13 @@ func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID i
 	if fresh && claimed != "" || !fresh && claimed != req.Job {
 		return ErrUnavailable
 	}
-	src, e := s.volume(base, p, fresh)
+	src, e := s.volume(base, p, fresh, true)
 	if e != nil {
 		return e
 	}
 	defer src.Close()
 	if fresh {
-		return s.move(ctx, src, filepath.Join(jobsBase, ".backup-view-"+req.Target.ManifestSHA256), true, filepath.Join(base, "lease.lock"))
+		return s.move(ctx, src, filepath.Join(jobsBase, ".backup-view-"+req.Target.ManifestSHA256), true, filepath.Join(base, "lease.lock"), p.Target)
 	}
 	jobdir := filepath.Join(jobsBase, req.Job)
 	d, _, e := s.boundDir(jobdir, 0, 0, 0700)
@@ -387,5 +391,5 @@ func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID i
 		return e
 	}
 	defer d.Close()
-	return s.move(ctx, src, filepath.Join(jobdir, "backup-stage"), false, filepath.Join(base, "lease.lock"))
+	return s.move(ctx, src, filepath.Join(jobdir, "backup-stage"), false, filepath.Join(base, "lease.lock"), p.Target)
 }

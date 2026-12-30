@@ -115,7 +115,7 @@ func (p CandidatePlan) backupHostReady(newJob bool) bool {
 	}
 	raw, e := io.ReadAll(io.LimitReader(mi, 2<<20+1))
 	mi.Close()
-	if e != nil || len(raw) > 2<<20 || !backupMount(string(raw), stage, b.StageMountID) {
+	if e != nil || len(raw) > 2<<20 || !p.supervisorBackupMount(raw, stage, b.StageMountID, os.Getpid()) {
 		return false
 	}
 	total, free, fsType, ok := systemSpace(stage)
