@@ -75,7 +75,10 @@ func matchHistoricalJournalGenesis(c *privateCandidate, f journalFrame) bool {
 
 func managerStartMatches(expected uint64) bool {
 	b, e := readBoundedProc("/proc/1/stat", 8192)
-	if e != nil || expected == 0 || !bytes.HasPrefix(b, []byte("1 (")) {
+	// PID 1 may legitimately be born in the zero boot-time clock tick.
+	// Require the real field-22 value (including zero), exact PID, boot and
+	// independent namespace/socket generation checks, never a sentinel.
+	if e != nil || !bytes.HasPrefix(b, []byte("1 (")) {
 		return false
 	}
 	i := bytes.LastIndex(b, []byte(") "))
@@ -87,7 +90,7 @@ func managerStartMatches(expected uint64) bool {
 		return false
 	}
 	got, e := strconv.ParseUint(fields[19], 10, 64)
-	return e == nil && got == expected
+	return e == nil && fields[19] == strconv.FormatUint(got, 10) && got == expected
 }
 func journalNamespaceMatches(g *procGuard, path string, expected uint64) bool {
 	if g == nil || g.root < 0 || expected == 0 || (path != "1/ns/mnt" && path != "1/ns/net") {

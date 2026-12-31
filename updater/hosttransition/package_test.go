@@ -10,7 +10,7 @@ import (
 func fixturePack(t *testing.T) ([]byte,[4]Member){
 	t.Helper()
 	// Synthetic pack member strings are for parser tests, not executable ELFs.
-	commit:=strings.Repeat("d",40);m:=packManifest{Format:1,Version:"2.0.9",Commit:commit}
+	commit:=strings.Repeat("d",40);m:=packManifest{Format:1,Version:"2.0.10",Commit:commit}
 	var blobs [][]byte;var members [4]Member
 	for i,n:=range memberNames{
 		b:=[]byte("synthetic "+n);blobs=append(blobs,b)
@@ -24,25 +24,25 @@ func fixturePack(t *testing.T) ([]byte,[4]Member){
 }
 func TestPureHostpackStructure(t *testing.T){
 	b,m:=fixturePack(t);commit:=strings.Repeat("d",40)
-	got,_,e:=decodePack(b,"2.0.9",commit);if e!=nil||got!=m{t.Fatal("synthetic member framing")}
+	got,_,e:=decodePack(b,"2.0.10",commit);if e!=nil||got!=m{t.Fatal("synthetic member framing")}
 	for i,x:=range [][]byte{
 		append(append([]byte(nil),b...),0),b[:len(b)-1],b[:11],append([]byte("BADMAGIC"),b[8:]...),
 	}{
-		if _,_,e:=decodePack(x,"2.0.9",commit);e==nil{t.Fatalf("malformed pack %d accepted",i)}
+		if _,_,e:=decodePack(x,"2.0.10",commit);e==nil{t.Fatalf("malformed pack %d accepted",i)}
 	}
 	corrupt:=append([]byte(nil),b...);corrupt[len(corrupt)-1]^=1
-	if _,_,e=decodePack(corrupt,"2.0.9",commit);e==nil{t.Fatal("digest tamper accepted")}
+	if _,_,e=decodePack(corrupt,"2.0.10",commit);e==nil{t.Fatal("digest tamper accepted")}
 	if _,_,e=decodePack(b,"2.0.8",commit);e==nil{t.Fatal("wrong historical version")}
-	if _,_,e=decodePack(b,"2.0.9",strings.Repeat("e",40));e==nil{t.Fatal("wrong commit")}
+	if _,_,e=decodePack(b,"2.0.10",strings.Repeat("e",40));e==nil{t.Fatal("wrong commit")}
 	// Synthetic pack is never accepted as an actual signed Go ELF.
 	a:=up.Artifact{OS:"linux",Arch:"arm64",Name:"drivecloud-v2-linux-arm64",Bytes:int64(len(b)),SHA256:sha(b)}
-	if _,e=inspectSignedHostPack(b,a,"2.0.9",commit);e==nil{t.Fatal("non-ELF accepted")}
+	if _,e=inspectSignedHostPack(b,a,"2.0.10",commit);e==nil{t.Fatal("non-ELF accepted")}
 }
 func TestCanonicalMemberManifestAndUnits(t *testing.T){
 	b,m:=fixturePack(t);n:=int(binary.LittleEndian.Uint32(b[8:12]));raw:=b[12:12+n];rem:=b[12+n:]
 	dup:=append([]byte("{\"format\":1,"),raw[1:]...)
 	x:=append([]byte(packMagic),0,0,0,0);binary.LittleEndian.PutUint32(x[8:],uint32(len(dup)));x=append(x,dup...);x=append(x,rem...)
-	if _,_,e:=decodePack(x,"2.0.9",strings.Repeat("d",40));e==nil{t.Fatal("duplicate field accepted")}
+	if _,_,e:=decodePack(x,"2.0.10",strings.Repeat("d",40));e==nil{t.Fatal("duplicate field accepted")}
 	newer:=m;newer[0].SHA=hexFixture("e")
 	if !sameUnits(m,newer)||sameUnits(m,m){t.Fatal("supervisor-only distinction")}
 	newer[1].SHA=hexFixture("a");if sameUnits(m,newer){t.Fatal("changed unit accepted")}

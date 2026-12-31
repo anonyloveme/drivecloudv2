@@ -29,12 +29,12 @@ func TestStrictDirectLineageClaim(t *testing.T) {
 		{good[0], good[1], good[1]}, {good[0], good[1], good[0]},
 		{good[0], " " + good[1]}, {good[0], strings.ToUpper(good[1])},
 		{good[0], good[1] + ":"}, {good[0], strings.Replace(good[1], ":7:2.0.7:", ":8:2.0.8:", 1)},
-		{good[0], strings.Replace(good[1], ":9:2.0.9:", ":10:2.0.10:", 1)},
+		{good[0], strings.Replace(good[1], ":10:2.0.10:", ":9:2.0.9:", 1)},
 		{good[0], strings.Replace(good[1], oldEnvelopeSHA, hexFixture("d"), 1)},
 		{good[0], strings.Replace(good[1], oldArtifactSHA, hexFixture("d"), 1)},
 		{good[0], strings.Replace(good[1], oldCommit, strings.Repeat("e", 40), 1)},
 		{good[0], transitionNote(hexFixture("0"))},
-		{good[0], transitionNote(stock8SupervisorSHA)},
+		{good[0], transitionNote(stock8SupervisorSHA)}, {good[0], transitionNote(public9SupervisorSHA)},
 		{good[0], transitionNote(old7SupervisorSHA)},
 		{profilePrefix + hexFixture("a") + ":" + approvedBackupABISHA, good[1]},
 		{profilePrefix + approvedPrivilegesSHA + ":" + hexFixture("b"), good[1]},
@@ -67,8 +67,8 @@ func TestStrictDirectLineageClaim(t *testing.T) {
 func syntheticNew() (up.Manifest, up.Artifact) {
 	// UNSIGNED SYNTHETIC fixture metadata; never retained as signed production.
 	a := up.Artifact{OS: "linux", Arch: "arm64", Name: "drivecloud-v2-linux-arm64", Bytes: 64, SHA256: hexFixture("d")}
-	m := up.Manifest{Product: up.Product, Repository: repository, Channel: up.Channel, Sequence: 9, ReleaseID: "drivecloud-v2-9-2.0.9",
-		Version: "2.0.9", Commit: strings.Repeat("d", 40), IssuedUnix: 100, ExpiresUnix: 110, MinimumSequence: 2, FromSchema: 1, ToSchema: 1,
+	m := up.Manifest{Product: up.Product, Repository: repository, Channel: up.Channel, Sequence: 10, ReleaseID: "drivecloud-v2-10-2.0.10",
+		Version: "2.0.10", Commit: strings.Repeat("d", 40), IssuedUnix: 100, ExpiresUnix: 110, MinimumSequence: 2, FromSchema: 1, ToSchema: 1,
 		BackwardCompatible: true, Artifacts: []up.Artifact{a}, Notes: fixtureNotes()}
 	return m, a
 }
@@ -84,7 +84,7 @@ func TestExactSyntheticManifestShapeNotAuthority(t *testing.T) {
 		func(m *up.Manifest) { m.MinimumSequence = 7 }, func(m *up.Manifest) { m.FromSchema = 2 },
 		func(m *up.Manifest) { m.MigrationSHA = hexFixture("f") }, func(m *up.Manifest) { m.BackwardCompatible = false },
 		func(m *up.Manifest) { m.Sequence = 8 }, func(m *up.Manifest) { m.Version = "2.0.8" },
-		func(m *up.Manifest) { m.Commit = public8Commit }, func(m *up.Manifest) { m.Repository = "someone/other" },
+		func(m *up.Manifest) { m.Commit = public8Commit }, func(m *up.Manifest) { m.Commit = public9Commit }, func(m *up.Manifest) { m.Repository = "someone/other" },
 		func(m *up.Manifest) { m.Notes = []string{m.Notes[0]} },
 		func(m *up.Manifest) { m.Notes[0] = profilePrefix + hexFixture("a") + ":" + approvedBackupABISHA },
 		func(m *up.Manifest) { m.Notes[0] = profilePrefix + approvedPrivilegesSHA + ":" + hexFixture("b") },

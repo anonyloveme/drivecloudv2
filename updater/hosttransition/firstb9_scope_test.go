@@ -9,18 +9,20 @@ import (
 
 func TestDirectFirstB9ClassificationNeverAuthorizes(t *testing.T) {
 	n := base2()
-	n.Sequence, n.Version = 9, "2.0.9"
+	n.Sequence, n.Version = 10, "2.0.10"
 	n.Commit = "1111111111111111111111111111111111111111"
 	n.ArtifactSHA256 = "2222222222222222222222222222222222222222222222222222222222222222"
 	n.ManifestSHA256 = "3333333333333333333333333333333333333333333333333333333333333333"
 	if !DirectFirstB9Target(n) {
-		t.Fatal("exact nine was not classified")
+		t.Fatal("exact ten was not classified")
 	}
 	for _, x := range []tx.Identity{{}, base2(), host7(), func() tx.Identity { q := n; q.Sequence = 8; q.Version = "2.0.8"; return q }(),
-		func() tx.Identity { q := n; q.Sequence = 10; q.Version = "2.0.10"; return q }(),
+		func() tx.Identity { q := n; q.Sequence = 9; q.Version = "2.0.9"; return q }(),
 		func() tx.Identity { q := n; q.Version = "2.0.8"; return q }(),
 		func() tx.Identity { q := n; q.Commit = public8Commit; return q }(),
 		func() tx.Identity { q := n; q.ArtifactSHA256 = public8ArtifactSHA; return q }(),
+		func() tx.Identity { q := n; q.Commit = public9Commit; return q }(),
+		func() tx.Identity { q := n; q.ArtifactSHA256 = public9ArtifactSHA; return q }(),
 		func() tx.Identity { q := n; q.Schema++; return q }()} {
 		if DirectFirstB9Target(x) {
 			t.Fatalf("wrong identity admitted: %+v", x)

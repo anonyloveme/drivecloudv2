@@ -15,7 +15,7 @@ const firstB9TemplatePath = "/etc/drivecloud-updater/backup-template.json"
 const stockPoolRoot = "/var/lib/drivecloud-updater/backup-v2/pools"
 const stockReservedRoot = "/var/lib/drivecloud-updater/backup-v2/reserved"
 
-const operator9Dir = "/var/lib/drivecloud-bootstrap-operator/forward-2.0.9-pool-operator-v4"
+const operator9Dir = "/var/lib/drivecloud-bootstrap-operator/forward-2.0.10-pool-operator-v4"
 const operator9Allocation = operator9Dir + "/allocate-result.json"
 
 type scopeEnrollmentSeal9 struct {

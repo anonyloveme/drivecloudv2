@@ -12,7 +12,7 @@ func sourceFile(i int,m Member,ino uint64) fileRecord {
 }
 func syntheticReceiptShape(t *testing.T) (oldReceipt,completionReceipt) {
 	// Synthetic STRUCTURAL fixtures only. Do NOT create/represent actual
-	// signed7 installation evidence, native inode proof, current signed9 or
+	// signed7 installation evidence, native inode proof, current signed10 or
 	// a real authority. Test always rejects empty or unsupported anchor.
 	t.Helper()
 	_,units:=fixturePack(t)
@@ -24,7 +24,7 @@ func syntheticReceiptShape(t *testing.T) (oldReceipt,completionReceipt) {
 	six:=host6();seven:=host7()
 	prev:=makeRecord(prev6,6,"2.0.6",six.Commit,old6EnvelopeSHA,six.ManifestSHA256,six.ArtifactSHA256,six.ArtifactBytes)
 	old:=makeRecord(prev7,7,"2.0.7",seven.Commit,oldEnvelopeSHA,seven.ManifestSHA256,seven.ArtifactSHA256,seven.ArtifactBytes)
-	next:=makeRecord(next9,9,"2.0.9",strings.Repeat("d",40),hexFixture("4"),hexFixture("5"),hexFixture("6"),128)
+	next:=makeRecord(next9,10,"2.0.10",strings.Repeat("d",40),hexFixture("4"),hexFixture("5"),hexFixture("6"),128)
 	var a,b [4]fileRecord
 	for i:=0;i<4;i++{a[i]=sourceFile(i,prev7[i],uint64(i+11));b[i]=a[i]}
 	b[0]=sourceFile(0,next9[0],29)
@@ -67,6 +67,7 @@ func TestRejectedCompletionStructure(t *testing.T){
 	for i,change:=range []func(*completionReceipt){
 		func(x *completionReceipt){x.Current.Sequence=8},func(x *completionReceipt){x.Current.Version="2.0.8"},
 		func(x *completionReceipt){x.Current.Commit=public8Commit},func(x *completionReceipt){x.Current.ArtifactSHA=public8ArtifactSHA},
+		func(x *completionReceipt){x.Current.Commit=public9Commit},func(x *completionReceipt){x.Current.ArtifactSHA=public9ArtifactSHA},
 		func(x *completionReceipt){x.LiveNormal.Tuple[0]++},func(x *completionReceipt){x.LiveNormal.ModeRestricted=0666},
 		func(x *completionReceipt){x.Archive.Ino++},func(x *completionReceipt){x.Installed[0].Dev++},
 		func(x *completionReceipt){x.Installed[1].Ino++},func(x *completionReceipt){x.ExchangeSHA=x.ArchiveProofSHA},

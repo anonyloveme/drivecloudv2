@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-// Wire inspection is private, never authority. The signed9 target must also
+// Wire inspection is private, never authority. The signed10 target must also
 // equal the actual independently verified completion receipt; shape alone
 // cannot install, activate, scope, authorize or mint a token.
 const (
 	firstB9ExtensionPath    = "/etc/drivecloud-updater/first-b-capability-extension-v2.json"
 	firstB9CapabilityPath   = "/etc/drivecloud-updater/backup-capability-v2.json"
-	firstB9ExtensionPurpose = "signed_direct_first_b9_backup_capability_v2"
+	firstB9ExtensionPurpose = "signed_direct_first_b10_backup_capability_v2"
 )
 
 type firstB9Extension struct {
@@ -32,16 +32,17 @@ type firstB9Capability struct {
 	PoolID, PoolSHA, ScopeSealSHA, PrivilegesSHA, BackupABISHA, ProvisionSHA string
 }
 
-// Separate from stock mountprojection.FirstBTarget. No >=9 fallback.
+// Separate from stock mountprojection.FirstBTarget. No >=10 fallback. Legacy internal B9 symbol names are retained only
+// for source compatibility; the exact authorized recovery identity is now 10.
 // This is a classification only, not a cryptographic inspection.
 func DirectFirstB9Target(i tx.Identity) bool {
-	return i.Valid() && i.Sequence == 9 && i.Version == "2.0.9" &&
+	return i.Valid() && i.Sequence == 10 && i.Version == "2.0.10" &&
 		i.Schema == base2().Schema && i.Commit != base2().Commit &&
 		i.Commit != host6().Commit && i.Commit != host7().Commit &&
-		i.Commit != public8Commit && i.ArtifactSHA256 != base2().ArtifactSHA256 &&
+		i.Commit != public8Commit && i.Commit != public9Commit && i.ArtifactSHA256 != base2().ArtifactSHA256 &&
 		i.ArtifactSHA256 != host6().ArtifactSHA256 &&
 		i.ArtifactSHA256 != host7().ArtifactSHA256 &&
-		i.ArtifactSHA256 != public8ArtifactSHA
+		i.ArtifactSHA256 != public8ArtifactSHA && i.ArtifactSHA256 != public9ArtifactSHA
 }
 
 // No paths, source callbacks, public PairInspection or caller-provided

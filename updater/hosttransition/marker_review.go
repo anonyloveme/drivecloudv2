@@ -12,7 +12,7 @@ import (
 	up "telecloud/updater"
 )
 
-const public8EnvelopeSHA = "05d7d6d316a3d43b72249ecd6f9f2922787d7ae9b54bca8360afdacd22d24d66"
+const public9EnvelopeSHA = "92bcb240470dd6c70804fb0b20df4288e2d526fddde3b058d7f66baac46efbda"
 
 type BuildReviewSelection struct {
 	SourceCommit                                        string
@@ -53,7 +53,7 @@ type sourceReviewRecord struct {
 	CandidateRunID         uint64      `json:"candidate_run_id"`
 	CandidateArtifactID    uint64      `json:"candidate_artifact_id"`
 	SignedPredecessor      string      `json:"host7_envelope_sha256"`
-	PublicationPredecessor string      `json:"published8_envelope_sha256"`
+	PublicationPredecessor string      `json:"published9_envelope_sha256"`
 	Artifact               up.Artifact `json:"candidate_artifact"`
 	Members                [4]Member   `json:"member_inventory"`
 	Privileges             string      `json:"privileges_doc_sha256"`
@@ -87,9 +87,9 @@ func compareBeforeLocalReview(x BuildReviewInputs) (presealPair, error) {
 	var bad presealPair
 	s := x.Selected
 	if !nonzeroHex(s.SourceCommit, 20) || !nonzeroHex(s.SourceTree, 20) || !nonzeroHex(s.ControlCommit, 20) ||
-		s.SourceCommit == oldCommit || s.SourceCommit == public8Commit || s.SourceCommit == base2().Commit || s.SourceCommit == host6().Commit ||
+		s.SourceCommit == oldCommit || s.SourceCommit == public8Commit || s.SourceCommit == public9Commit || s.SourceCommit == base2().Commit || s.SourceCommit == host6().Commit ||
 		s.SourceCommit == s.ControlCommit || s.CandidateRunID == 0 || s.CandidateArtifactID == 0 || s.CandidateRunID >= 1<<53 || s.CandidateArtifactID >= 1<<53 ||
-		s.PreviousPublishedEnvelopeSHA != public8EnvelopeSHA || !nonzeroHex(s.IndependentSourceReviewSHA, 32) || len(x.IndependentSourceReview) == 0 || len(x.IndependentSourceReview) > 32768 || sha(x.IndependentSourceReview) != s.IndependentSourceReviewSHA ||
+		s.PreviousPublishedEnvelopeSHA != public9EnvelopeSHA || !nonzeroHex(s.IndependentSourceReviewSHA, 32) || len(x.IndependentSourceReview) == 0 || len(x.IndependentSourceReview) > 32768 || sha(x.IndependentSourceReview) != s.IndependentSourceReviewSHA ||
 		x.ReviewedSupervisor == nil || x.ReviewedSupervisorSize < 64 || x.ReviewedSupervisorSize > maxHost ||
 		sha(x.PublicPrivilegesContract) != approvedPrivilegesSHA || sha(x.PublicBackupABIContract) != approvedBackupABISHA {
 		return bad, errRefused
@@ -102,7 +102,7 @@ func compareBeforeLocalReview(x BuildReviewInputs) (presealPair, error) {
 	if e != nil {
 		return bad, e
 	}
-	next, e := inspectSignedHostPackReader(x.CandidateOuter, x.CandidateSize, s.ReviewedArtifact, "2.0.9", s.SourceCommit)
+	next, e := inspectSignedHostPackReader(x.CandidateOuter, x.CandidateSize, s.ReviewedArtifact, "2.0.10", s.SourceCommit)
 	if e != nil || !preinstallMembersMatch(base, prior, next) || x.ReviewedSupervisorSize != next[0].Bytes ||
 		executableShapeReader(x.ReviewedSupervisor, x.ReviewedSupervisorSize, "telecloud/cmd/drivecloud-update-supervisor") != nil {
 		return bad, errRefused
@@ -113,7 +113,7 @@ func compareBeforeLocalReview(x BuildReviewInputs) (presealPair, error) {
 		return bad, errRefused
 	}
 	var review sourceReviewRecord
-	expected := sourceReviewRecord{2, "independent_direct_host7_to_host9_build_review_v2", repository, s.SourceCommit, s.SourceTree, s.ControlCommit, s.CandidateRunID, s.CandidateArtifactID, oldEnvelopeSHA, public8EnvelopeSHA, s.ReviewedArtifact, next, approvedPrivilegesSHA, approvedBackupABISHA}
+	expected := sourceReviewRecord{2, "independent_direct_host7_to_host10_build_review_v2", repository, s.SourceCommit, s.SourceTree, s.ControlCommit, s.CandidateRunID, s.CandidateArtifactID, oldEnvelopeSHA, public9EnvelopeSHA, s.ReviewedArtifact, next, approvedPrivilegesSHA, approvedBackupABISHA}
 	if up.CanonicalDecode(x.IndependentSourceReview, &review) != nil || review != expected {
 		return bad, errRefused
 	}

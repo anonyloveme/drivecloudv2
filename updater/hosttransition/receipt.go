@@ -15,14 +15,14 @@ import (
 const (
 	oldReceiptPath="/etc/drivecloud-bootstrap-operator/forward-2.0.2-host-compatibility-v5.json"
 	completedReceiptPath="/etc/drivecloud-bootstrap-operator/forward-2.0.2-first-b-host-transition-v2.json"
-	newSignedRoot="/var/lib/drivecloud-bootstrap-operator/forward-2.0.9-host-signed-input"
+	newSignedRoot="/var/lib/drivecloud-bootstrap-operator/forward-2.0.10-host-signed-input"
 	oldSignedRoot="/var/lib/drivecloud-bootstrap-operator/forward-2.0.7-host-signed-input"
 	old6ArchivePath="/var/lib/drivecloud-bootstrap-operator/forward-2.0.7-host-history/drivecloud-update-supervisor.original-inode"
-	newHistory="/var/lib/drivecloud-bootstrap-operator/forward-2.0.9-host-history"
+	newHistory="/var/lib/drivecloud-bootstrap-operator/forward-2.0.10-host-history"
 	archivePath=newHistory+"/drivecloud-update-supervisor.original-inode"
 	restoreIntentPath=newHistory+"/restore-mode-intent.json"
-	completionPhase="signed_direct_host7_to_host9_committed_not_activated_v2"
-	restorePhase="signed_direct_host9_restore_mode_intent_v2"
+	completionPhase="signed_direct_host7_to_host10_committed_not_activated_v2"
+	restorePhase="signed_direct_host10_restore_mode_intent_v2"
 )
 var memberPaths=[4]string{"/usr/libexec/drivecloud-update-supervisor","/etc/systemd/system/drivecloud-bootstrap-auth.socket","/etc/systemd/system/drivecloud-bootstrap-auth.service","/etc/systemd/system/drivecloud-update.service"}
 var memberModes=[4]uint32{0500,0644,0644,0644}
@@ -160,9 +160,9 @@ func decodeCompletion(raw []byte) (completionReceipt,error) {
 	if len(raw)<1||len(raw)>65536||up.CanonicalDecode(raw,&r)!=nil||
 		r.Format!=2||r.Phase!=completionPhase||r.Base!=base2()||
 		!r.Previous.valid()||r.Previous.identity()!=host7()||r.Previous.EnvelopeSHA!=oldEnvelopeSHA||
-		!r.Current.valid()||r.Current.Sequence!=9||r.Current.Version!="2.0.9"||r.Previous.Members[0].SHA!=old7SupervisorSHA||!newSupervisorDigestOK(r.Current.Members[0].SHA)||
-		r.Current.Commit==base2().Commit||r.Current.Commit==host6().Commit||r.Current.Commit==host7().Commit||r.Current.Commit==public8Commit||
-		r.Current.ArtifactSHA==base2().ArtifactSHA256||r.Current.ArtifactSHA==host6().ArtifactSHA256||r.Current.ArtifactSHA==host7().ArtifactSHA256||r.Current.ArtifactSHA==public8ArtifactSHA||
+		!r.Current.valid()||r.Current.Sequence!=10||r.Current.Version!="2.0.10"||r.Previous.Members[0].SHA!=old7SupervisorSHA||!newSupervisorDigestOK(r.Current.Members[0].SHA)||
+		r.Current.Commit==base2().Commit||r.Current.Commit==host6().Commit||r.Current.Commit==host7().Commit||r.Current.Commit==public8Commit||r.Current.Commit==public9Commit||
+		r.Current.ArtifactSHA==base2().ArtifactSHA256||r.Current.ArtifactSHA==host6().ArtifactSHA256||r.Current.ArtifactSHA==host7().ArtifactSHA256||r.Current.ArtifactSHA==public8ArtifactSHA||r.Current.ArtifactSHA==public9ArtifactSHA||
 		r.TransitionNote!=transitionNote(r.Current.Members[0].SHA)||r.PrivilegesSHA!=approvedPrivilegesSHA||r.BackupABISHA!=approvedBackupABISHA||
 		!distinctHashes(r.OldReceiptSHA,r.PriorStageSHA,r.PriorActivationSHA,r.ForwardRecordSHA,r.ForwardOpenSHA,r.HostProfileSHA,r.GenesisRuntimeSHA)||
 		!distinctHashes(r.IntentSHA,r.BeforeProofSHA,r.RestrictionSHA,r.DrainSHA,r.StopSHA,r.ExchangeSHA,r.ArchiveProofSHA,r.VerificationSHA,r.PostProofSHA)||

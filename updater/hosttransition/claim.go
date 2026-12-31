@@ -27,7 +27,7 @@ const (
 	// independently load and match the real root-protected on-host policy.
 	publicKey          = "aHvINtWA2LapgmopuE6aluNy4YIlo6b7kZTrblq4iA4="
 	publicKeySHA       = "353f8c8b3cc6f3b5a3ca004df5c3437d7f7ece2dbb84ab26ef521eace61db0b1"
-	transitionPrefix   = "drivecloud-host-transition-v2:2:2.0.2:7:2.0.7:9:2.0.9:"
+	transitionPrefix   = "drivecloud-host-transition-v2:2:2.0.2:7:2.0.7:10:2.0.10:"
 	profilePrefix      = "drivecloud-profile-v1:"
 	hostReviewPrefix   = "drivecloud-host-review-v2:"
 	oldEnvelopeSHA     = "e62ecf97a73c0561b5b7ea4c64554880bd2eccdfb441e54c39496cb37dc5b876"
@@ -38,6 +38,10 @@ const (
 	old7Expiry         = int64(1799077081)
 	public8Commit      = "5610d793db6ac53bdd7f7af8be4301e8fefa8e83"
 	public8ArtifactSHA = "b8025e86dd7c148e74e485a6083339ac674d9349c9a4c258695900522907c67a"
+	// Public 9 was published but never installed on this recovery lineage.
+	public9Commit = "48ec1099628c660b563e65ec16091808b22b6b2f"
+	public9ArtifactSHA = "974ed753813bc4b180da264b984fa91a683f0aaa5b21a1f5fb625f081c309353"
+	public9SupervisorSHA = "945bc3c2606bfc0c8500a73090482182b98ffaee81027516a1e5bd87292daf01"
 	// Prior genuine profile/capability review pins, not values trusted merely
 	// because a new candidate or receipt repeats them. Stage B must compare
 	// actual protected profile/anchor against independently authorized evidence.
@@ -87,7 +91,7 @@ type Claim struct {
 // Known prior supervisor members are not allowed in this recovery build.
 // This denylist is additional defense, never evidence of reviewed new code.
 func newSupervisorDigestOK(s string) bool {
-	return nonzeroHex(s, 32) && s != old7SupervisorSHA && s != stock8SupervisorSHA
+	return nonzeroHex(s, 32) && s != old7SupervisorSHA && s != stock8SupervisorSHA && s != public9SupervisorSHA
 }
 func transitionNote(supervisorSHA string) string {
 	return transitionPrefix + oldEnvelopeSHA + ":" + oldArtifactSHA + ":" + oldCommit + ":" + supervisorSHA
@@ -97,7 +101,7 @@ func hostReviewNote(witness, sourceReview string) string {
 	return hostReviewPrefix + witness + ":" + sourceReview
 }
 
-// ParseClaim requires exactly one profile note, exact direct host7→9 note,
+// ParseClaim requires exactly one profile note, exact direct host7→10 note,
 // and independently reviewed one-time host witness/source review digest note. Other ordinary release notes are allowed; malformed,
 // case/space-aliased or unknown reserved-prefix notes fail closed.
 // A note or this return value alone is not signature or installation proof.
@@ -208,18 +212,18 @@ func currentWindow(m up.Manifest, at time.Time) bool {
 	return m.IssuedUnix > 0 && at.Unix() >= m.IssuedUnix && at.Unix() < m.ExpiresUnix
 }
 
-// shape9 requires exact lineage and one signed Linux ARM64 asset. A future
+// shape9 (legacy internal name) requires exact recovery10 lineage and one signed Linux ARM64 asset. A future
 // new commit/digest is deliberately not guessed; signed package+note bind them.
 func shape9(m up.Manifest, a up.Artifact, manifestSHA string) (tx.Identity, Claim, error) {
 	c, e := ParseClaim(m.Notes)
 	i := tx.Identity{Sequence: m.Sequence, Version: m.Version, Commit: m.Commit, Schema: m.ToSchema,
 		ManifestSHA256: manifestSHA, ArtifactSHA256: a.SHA256, ArtifactBytes: a.Bytes}
 	if e != nil || !i.Valid() || m.Repository != repository || m.Product != up.Product || m.Channel != up.Channel ||
-		m.Sequence != 9 || m.Version != "2.0.9" || m.ReleaseID != "drivecloud-v2-9-2.0.9" ||
+		m.Sequence != 10 || m.Version != "2.0.10" || m.ReleaseID != "drivecloud-v2-10-2.0.10" ||
 		m.MinimumSequence != 2 || m.FromSchema != 1 || m.ToSchema != 1 || m.MigrationSHA != "" || !m.BackwardCompatible ||
 		len(m.Artifacts) != 1 || m.Artifacts[0] != a || a.OS != "linux" || a.Arch != "arm64" || a.Name != "drivecloud-v2-linux-arm64" ||
-		i.Commit == base2().Commit || i.Commit == host6().Commit || i.Commit == host7().Commit || i.Commit == public8Commit ||
-		i.ArtifactSHA256 == base2().ArtifactSHA256 || i.ArtifactSHA256 == host6().ArtifactSHA256 || i.ArtifactSHA256 == host7().ArtifactSHA256 || i.ArtifactSHA256 == public8ArtifactSHA {
+		i.Commit == base2().Commit || i.Commit == host6().Commit || i.Commit == host7().Commit || i.Commit == public8Commit || i.Commit == public9Commit ||
+		i.ArtifactSHA256 == base2().ArtifactSHA256 || i.ArtifactSHA256 == host6().ArtifactSHA256 || i.ArtifactSHA256 == host7().ArtifactSHA256 || i.ArtifactSHA256 == public8ArtifactSHA || i.ArtifactSHA256 == public9ArtifactSHA {
 		return tx.Identity{}, Claim{}, errRefused
 	}
 	return i, c, nil
@@ -338,7 +342,7 @@ func (i PairInspection) BaseSupervisorSHA() string     { return i.baseSupervisor
 func (i PairInspection) PredecessorMembers() [4]Member { return i.predecessor }
 
 // InspectCurrentPublicPair binds public signed2 and signed7 stock members to a
-// currently valid signed9 successor. Prior publication times are fixed from
+// currently valid signed10 successor. Prior publication times are fixed from
 // their actual immutable public releases, not supplied by caller and not a
 // historical host observation. Compares exact signed7 unit members and rejects
 // reused signed2/7/8 supervisor bytes. Public inspection still cannot authorize

@@ -123,7 +123,10 @@ type journalContinuity struct {
 }
 
 func (g journalContinuity) valid(r completionReceipt) bool {
-	return g.Boot == r.BootID && g.Listener == r.LiveNormal.Tuple && g.ManagerStart > 0 && nonzeroHex(g.SocketInvocation, 16) &&
+	// Zero is an actual valid PID1 clock tick; canonical decoding still
+	// requires the explicit field and currentManagerMatches rechecks it.
+	// The boot/namespace/socket/other actor generation gates stay strict.
+	return g.Boot == r.BootID && g.Listener == r.LiveNormal.Tuple && nonzeroHex(g.SocketInvocation, 16) &&
 		g.MountNS > 0 && g.NetworkNS > 0 && nonzeroHex(g.AppCID, 32) && g.AppPID > 1 && g.AppStart > 0 &&
 		g.AppData[0] > 0 && g.AppData[1] > 0 && g.AppDB[0] == g.AppData[0] && g.AppDB[1] > 0 && g.AppDB != g.AppData &&
 		g.AppSocket == [2]uint64{g.Listener[0], g.Listener[1]} && g.AppSocketMount > 0 &&

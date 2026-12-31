@@ -85,7 +85,7 @@ func preinstallMembersMatch(base, old, next [4]Member) bool {
 // also proves signed outer identity, ELF section topology and executable shapes.
 func decodePack(pack []byte, version, commit string) ([4]Member, [][]byte, error) {
 	var out [4]Member
-	if (version != "2.0.2" && version != "2.0.7" && version != "2.0.9") || !nonzeroHex(commit, 20) ||
+	if (version != "2.0.2" && version != "2.0.7" && version != "2.0.10") || !nonzeroHex(commit, 20) ||
 		len(pack) < 12 || len(pack) > maxPack || string(pack[:8]) != packMagic {
 		return out, nil, errRefused
 	}
@@ -207,7 +207,7 @@ func inspectSignedHostPackReader(r io.ReaderAt, size int64, a up.Artifact, versi
 	if e != nil || len(blobs) != 4 || executableShape(blobs[0], "telecloud/cmd/drivecloud-update-supervisor") != nil {
 		return bad, errRefused
 	}
-	if version == "2.0.9" && !newSupervisorDigestOK(members[0].SHA) {
+	if version == "2.0.10" && !newSupervisorDigestOK(members[0].SHA) {
 		return bad, errRefused
 	}
 	return members, nil

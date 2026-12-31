@@ -24,7 +24,7 @@ type reviewedProfileV2 struct {
 	Profile       string    `json:"host_profile_sha256"`
 	Genesis       string    `json:"genesis_runtime_sha256"`
 	OldHostMember string    `json:"signed7_supervisor_sha256"`
-	NewHostMember string    `json:"signed9_supervisor_sha256"`
+	NewHostMember string    `json:"signed10_supervisor_sha256"`
 	UnitMembers   [3]Member `json:"unchanged_units"`
 	Privileges    string    `json:"reviewed_privileges_doc_sha256"`
 	ABI           string    `json:"reviewed_backup_abi_doc_sha256"`
@@ -69,7 +69,7 @@ type separateProfileDecision struct {
 	digest, sourceReviewSHA, reviewedSourceCommit string
 }
 
-const profileReviewPath = "/etc/drivecloud-bootstrap-operator/forward-2.0.9-local-contract-review-v2.json"
+const profileReviewPath = "/etc/drivecloud-bootstrap-operator/forward-2.0.10-local-contract-review-v2.json"
 
 func readSeparateProfileReview(o *protectedObservation, d separateProfileDecision) ([]byte, error) {
 	if o == nil || !o.stable() || !distinctHashes(d.digest, d.sourceReviewSHA) || d.reviewedSourceCommit != o.completion.Current.Commit {
@@ -94,7 +94,7 @@ func readSeparateProfileReview(o *protectedObservation, d separateProfileDecisio
 }
 
 // Private PRE-sign observation builder. No target envelope, approval note,
-// completion receipt, signed9 inspection or new manifest hash exists yet.
+// completion receipt, signed10 inspection or new manifest hash exists yet.
 // Returns private canonical witness bytes for the operator; send only their
 // digest to the independently authenticated owner review path. Never publish
 // these bytes or form locally trusted live authority from the result.

@@ -13,7 +13,7 @@ import (
 	"telecloud/updater/startup"
 )
 
-// One-time direct host7→host9 recovery binary. Existing immutable stock
+// One-time direct host7→host10 recovery binary. Existing immutable stock
 // binaries retain their legacy bootstrap entrypoints. This executable never
 // falls back to legacy/bootstrap/enrollment when actual protected recovery
 // proof is missing, malformed or conflicting.
