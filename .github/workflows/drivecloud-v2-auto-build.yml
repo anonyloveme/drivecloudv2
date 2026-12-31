@@ -1,0 +1,158 @@
+name: DriveCloud V2 automatic candidate (no signing key)
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  detect:
+    if: github.repository == 'anonyloveme/drivecloudv2' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.intent.outputs.build }}
+      version: ${{ steps.intent.outputs.version }}
+      legacy_inventory_sha256: ${{ steps.intent.outputs.legacy_inventory_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate exact version increase (no source execution)
+        id: intent
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+          
+          REPO = "anonyloveme/drivecloudv2"
+          MARKER = "release-request.json"
+          BASELINE = (2, 0, 8)
+          
+          def git(*args):
+              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+          
+          def require(ok):
+              if not ok:
+                  raise ValueError("release intent rejected")
+          
+          def sha(value, n):
+              return isinstance(value, str) and re.fullmatch("[0-9a-f]{" + str(n) + "}", value) and value != "0"*n
+          
+          def pairs(rows):
+              out = {}
+              for k, v in rows:
+                  require(k not in out)
+                  out[k] = v
+              return out
+          
+          def marker(commit):
+              entry = git("ls-tree", "-z", commit, "--", MARKER)
+              match = re.fullmatch(rb"100644 blob ([0-9a-f]{40})\trelease-request\.json\x00", entry)
+              require(match is not None)
+              oid = match[1].decode("ascii")
+              require(0 < int(git("cat-file", "-s", oid)) <= 512)
+              raw = git("cat-file", "blob", oid)
+              obj = json.loads(raw.decode("ascii"), object_pairs_hook=pairs)
+              require(type(obj) is dict and set(obj) == {"version", "legacy_inventory_sha256"})
+              version = obj["version"]
+              require(isinstance(version, str) and re.fullmatch(r"2\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})", version))
+              require(sha(obj["legacy_inventory_sha256"], 64))
+              numeric = tuple(map(int, version.split(".")))
+              require(numeric >= BASELINE)
+              return raw, obj, numeric
+          
+          def detect():
+              require(os.environ.get("GITHUB_EVENT_NAME") == "push")
+              require(os.environ.get("GITHUB_REPOSITORY") == REPO)
+              require(os.environ.get("GITHUB_REF") == "refs/heads/master")
+              require(os.environ.get("GITHUB_WORKFLOW_REF") == REPO + "/.github/workflows/drivecloud-v2-auto-candidate.yml@refs/heads/master")
+              require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1")
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              require(event["repository"]["full_name"] == REPO and event["ref"] == "refs/heads/master")
+              require(event["created"] is False and event["deleted"] is False and event["forced"] is False)
+              before, after = event["before"], event["after"]
+              require(sha(before, 40) and sha(after, 40) and before != after)
+              require(after == os.environ["GITHUB_SHA"] and after == git("rev-parse", "HEAD").decode().strip())
+              git("merge-base", "--is-ancestor", before, after)
+              old_raw, old, old_version = marker(before)
+              new_raw, new, new_version = marker(after)
+              require(new_version >= old_version)
+              if new_version == old_version:
+                  require(old_raw == new_raw) # same-version intent edits require another version
+                  return {"build": "false"}
+              require(new_version > BASELINE)
+              return {"build":"true", "version":new["version"], "legacy_inventory_sha256":new["legacy_inventory_sha256"]}
+          
+          try:
+              result = detect()
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as out:
+                  for key, val in result.items():
+                      out.write(f"{key}={val}\n")
+              print("Version advanced; build eligible." if result["build"] == "true" else "No version increase; candidate build skipped.")
+          except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError):
+              sys.exit("Release request refused; verify exact master push, version marker and independently reviewed inventory.")
+          PY
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.build == 'true' && github.repository == 'anonyloveme/drivecloudv2' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: drivecloud-v2-auto-candidate-${{ needs.detect.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Build test package exact candidate
+        env:
+          APPROVED_COMMIT: ${{ github.sha }}
+          PRODUCT_VERSION: ${{ needs.detect.outputs.version }}
+          DRIVECLOUD_LEGACY_INVENTORY_SHA256: ${{ needs.detect.outputs.legacy_inventory_sha256 }}
+          GOTOOLCHAIN: local
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PRODUCT_VERSION" =~ ^2\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          [[ "$DRIVECLOUD_LEGACY_INVENTORY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test "$GITHUB_REF" = refs/heads/master
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = anonyloveme/drivecloudv2
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          umask 077
+          export DRIVECLOUD_LEGACY_VENDOR_CACHE="$RUNNER_TEMP/drivecloud-legacy-vendor"
+          mkdir "$DRIVECLOUD_LEGACY_VENDOR_CACHE"
+          node scripts/legacy-assets-v2/vendor.cjs fetch "$DRIVECLOUD_LEGACY_VENDOR_CACHE"
+          (cd web && npm ci --ignore-scripts --include=optional --no-audit --no-fund)
+          (cd web-next && npm ci --ignore-scripts --include=optional --no-audit --no-fund)
+          go mod download
+          export GOPROXY=off
+          sh scripts/release-v2-ci.sh "$APPROVED_COMMIT" "$PRODUCT_VERSION" "$RUNNER_TEMP/drivecloud-candidate"
+          test -f "$RUNNER_TEMP/drivecloud-candidate/drivecloud-v2-linux-arm64"
+          {
+            printf 'Candidate source: %s\nCaller run source commit: %s\nVersion: %s\nLinux legacy inventory: %s\n' "$APPROVED_COMMIT" "$GITHUB_SHA" "$PRODUCT_VERSION" "$DRIVECLOUD_LEGACY_INVENTORY_SHA256"
+            cat "$RUNNER_TEMP/drivecloud-candidate/SHA256SUMS" "$RUNNER_TEMP/drivecloud-candidate/SIZE"
+            printf 'Unsigned candidate only; no release created. Independent source/inventory review, exact native ARM64 acceptance and owner gates remain required.\n'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: drivecloud-v2-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/drivecloud-candidate/drivecloud-v2-linux-arm64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
