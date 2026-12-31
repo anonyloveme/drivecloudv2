@@ -22,7 +22,11 @@ const etc = "/etc/drivecloud-updater"
 // Every containing directory is root-owned, not group/world writable and
 // opened without following links. Reopen the leaf to detect replacement.
 func protected(root int, path string, public bool) ([]byte, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+	return protectedLimit(root, path, public, 65536)
+}
+
+func protectedLimit(root int, path string, public bool, max int64) ([]byte, error) {
+	if max < 1 || max > 512<<10 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, hold
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -51,7 +55,7 @@ func protected(root int, path string, public bool) ([]byte, error) {
 	f := os.NewFile(uintptr(fd), "protected updater receipt")
 	defer f.Close()
 	var z, after, now unix.Stat_t
-	if unix.Fstat(fd, &z) != nil || z.Size < 1 || z.Size > 65536 || z.Mode&unix.S_IFMT != unix.S_IFREG || z.Nlink != 1 || z.Uid != 0 || z.Gid != 0 || z.Mode&07777 != 0400 && (!public || z.Mode&07777 != 0444) {
+	if unix.Fstat(fd, &z) != nil || z.Size < 1 || z.Size > max || z.Mode&unix.S_IFMT != unix.S_IFREG || z.Nlink != 1 || z.Uid != 0 || z.Gid != 0 || z.Mode&07777 != 0400 && (!public || z.Mode&07777 != 0444) {
 		return nil, hold
 	}
 	b, e := io.ReadAll(io.LimitReader(f, z.Size+1))
@@ -155,6 +159,10 @@ func scopeFrom(read readProtected, target string, expected tx.Identity) (out sco
 	if decode(read, res+"/provision.json", c.ProvisionSHA, &r) != nil || r.Version != 1 || r.Purpose != "dedicated-release-B-staging" || r.Target != x.FirstB || r.NamespaceDev != db.NSDev || r.NamespaceInode != db.NSIno || r.StageDev != db.Slots[0].Dev || r.StageInode != db.Slots[0].Ino || r.StageMountID == 0 || r.StageMountID == db.Slots[0].MountID {
 		return out, hold
 	}
+	return finishScope(read, target, expected, base, res, db, r)
+}
+
+func finishScope(read readProtected, target string, expected tx.Identity, base, res string, db pool, r provision) (out scope, err error) {
 	out = scope{nsDev: db.NSDev, nsIno: db.NSIno, pins: map[string]Pin{}}
 	for i, s := range db.Slots {
 		if s.Dev == 0 || s.Ino == 0 || s.MountID == 0 {
@@ -174,7 +182,7 @@ func scopeFrom(read readProtected, target string, expected tx.Identity) (out sco
 		}
 		out.pins[State+"/jobs/"+string(b)+"/backup-stage"] = Pin{r.StageDev, r.StageInode, 0}
 	case errors.Is(e, unix.ENOENT):
-		marker := State + "/jobs/.backup-view-" + x.FirstB.ManifestSHA256
+		marker := State + "/jobs/.backup-view-" + expected.ManifestSHA256
 		if target == marker {
 			out.pins[marker] = Pin{r.StageDev, r.StageInode, 0}
 		}

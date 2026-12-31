@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	ht "telecloud/updater/hosttransition"
 	"time"
 )
 
@@ -36,6 +37,8 @@ type Docker struct {
 	proc   string
 	// MountProjectionProvider is set exactly once by the protected normal updater.
 	MountProjectionProvider MountProjectionProvider
+	direct                  bool
+	directHost              *ht.HostAuthority
 }
 
 func securedSocket(path string) bool {
@@ -93,7 +96,7 @@ func NewDocker() (*Docker, error) {
 		}
 		return conn, nil
 	}}
-	return &Docker{&http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, "/proc", nil}, nil
+	return &Docker{client: &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRuntime }}, proc: "/proc"}, nil
 }
 func (d *Docker) req(ctx context.Context, method, path string, expect int, max int64, body io.Reader) ([]byte, error) {
 	return d.request(ctx, method, path, expect, max, body, false)
@@ -118,6 +121,9 @@ func (d *Docker) startOnce(ctx context.Context, cid string) error {
 }
 
 func (d *Docker) request(ctx context.Context, method, path string, expect int, max int64, body io.Reader, start bool) ([]byte, error) {
+	if !d.hostReady(ctx) {
+		return nil, ErrRuntime
+	}
 	if ctx == nil || d == nil || d.client == nil || !strings.HasPrefix(path, "/v1.41/") || strings.ContainsAny(path, "#\x00\r\n") {
 		return nil, ErrRuntime
 	}

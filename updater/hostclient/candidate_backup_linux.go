@@ -3,11 +3,14 @@
 package hostclient
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"telecloud/hostbackup"
+	ht "telecloud/updater/hosttransition"
+	tx "telecloud/updater/transaction"
 )
 
 var backupPolicies = []string{"probe.json", "redemption.json", "acceptance.json", "activation.json"}
@@ -53,7 +56,19 @@ type backupLoopbackReceipt struct {
 	ObservedLoopback, HTTPS                  bool
 }
 
-func (p CandidatePlan) backupHostReady(newJob bool) bool {
+func (p CandidatePlan) backupHostReady(ctx context.Context, d *Docker, newJob bool) bool {
+	if !d.hostReady(ctx) {
+		return false
+	}
+	var scope *ht.FirstB9ScopeAuthority
+	var target tx.Identity
+	if d.direct {
+		var e error
+		scope, target, e = d.directBackupScope(ctx, p, newJob)
+		if e != nil {
+			return false
+		}
+	}
 	b := p.Backup
 	if !b.Enabled || !b.valid(p) {
 		return false
@@ -115,7 +130,7 @@ func (p CandidatePlan) backupHostReady(newJob bool) bool {
 	}
 	raw, e := io.ReadAll(io.LimitReader(mi, 2<<20+1))
 	mi.Close()
-	if e != nil || len(raw) > 2<<20 || !p.supervisorBackupMount(raw, stage, b.StageMountID, os.Getpid()) {
+	if e != nil || len(raw) > 2<<20 || !p.supervisorBackupMount(ctx, d, raw, stage, b.StageMountID, os.Getpid(), scope, target) {
 		return false
 	}
 	total, free, fsType, ok := systemSpace(stage)

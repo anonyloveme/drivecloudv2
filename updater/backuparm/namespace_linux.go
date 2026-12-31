@@ -176,10 +176,10 @@ func (w *Boundary) visible(ctx context.Context, l *lease) (res error) {
 			}
 			return true
 		}
-		if !absent() || !peerAbsent(peer, path) || checkData(l.grant, int(l.vol.Fd()), true, l.base) != nil ||
+		if !absent() || !peerAbsent(peer, path) || checkDataMode(ctx, w.domain, l.grant, int(l.vol.Fd()), true, l.base, true) != nil ||
 			w.cfg.HostMount(ctx, HostMountRequest{Kind: HostMountVisibility, Target: l.grant.Target}) != nil ||
 			ctx.Err() != nil || !absent() || !peerAbsent(peer, path) ||
-			unix.PidfdSendSignal(pid, 0, nil, 0) != nil || checkData(l.grant, int(l.vol.Fd()), true, l.base) != nil {
+			unix.PidfdSendSignal(pid, 0, nil, 0) != nil || checkDataMode(ctx, w.domain, l.grant, int(l.vol.Fd()), true, l.base, true) != nil {
 			return ErrUnavailable
 		}
 		return nil

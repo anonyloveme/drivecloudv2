@@ -8,40 +8,53 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"telecloud/updater/forwardhost"
+	ht "telecloud/updater/hosttransition"
 	"telecloud/updater/lifecycle"
 	"telecloud/updater/startup"
 )
 
+// One-time direct host7→host9 recovery binary. Existing immutable stock
+// binaries retain their legacy bootstrap entrypoints. This executable never
+// falls back to legacy/bootstrap/enrollment when actual protected recovery
+// proof is missing, malformed or conflicting.
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	var e error
-	switch {
-	case len(os.Args) == 4 && os.Args[1] == "forward-materialize-profile":
-		e = forwardhost.MaterializeProfile(ctx, os.Args[2], os.Args[3])
-	case len(os.Args) == 4 && os.Args[1] == "bootstrap-forward":
-		e = startup.BootstrapForward(ctx, os.Args[2], os.Args[3], forwardhost.Prove)
-	case len(os.Args) == 4 && os.Args[1] == "admit-bootstrap-forward":
-		e = startup.AdmitForward(ctx, os.Args[2], os.Args[3], forwardhost.Prove, lifecycle.AdmitGenesis)
-	case len(os.Args) == 2 && os.Args[1] == "forward-enroll-serve":
-		e = forwardhost.Serve(ctx)
-	case len(os.Args) == 2 && os.Args[1] == "prove-transaction-mounts":
-		e = lifecycle.ProveTransactionMounts(ctx, os.Stdin, os.Stdout)
-	case len(os.Args) == 2 && os.Args[1] == "mount-transaction-backup":
-		e = lifecycle.MountTransactionBackup(ctx, os.Stdin, os.Stdout)
-	case len(os.Args) == 1:
-		e = startup.Run(ctx, lifecycle.New)
-	case len(os.Args) == 4 && os.Args[1] == "admit-bootstrap-a":
-		e = startup.Admit(ctx, os.Args[2], os.Args[3], lifecycle.AdmitGenesis)
-	case len(os.Args) == 4 && os.Args[1] == "bootstrap-a":
-		e = startup.Bootstrap(ctx, os.Args[2], os.Args[3], lifecycle.ProveBootstrap)
+	point, e := ht.ClassifyDirectInvocation(os.Args[1:])
+	if e != nil {
+		refuseInvocation()
+		return
+	}
+	switch point {
+	case ht.GateDaemon:
+		e = runDirect(ctx)
+	case ht.GateProofHelper:
+		// Actual typed helper independently authenticates its own host, PID/
+		// parent/runtime/job/scope before opening stock store or any operation.
+		e = lifecycle.ProveDirectTransactionMounts(ctx, os.Stdin, os.Stdout)
+	case ht.GateMountHelper:
+		e = lifecycle.MountDirectTransactionBackup(ctx, os.Stdin, os.Stdout)
 	default:
-		fmt.Fprintln(os.Stderr, "DriveCloud supervisor refused invocation")
-		os.Exit(2)
+		refuseInvocation()
+		return
 	}
 	if e != nil {
-		fmt.Fprintln(os.Stderr, "DriveCloud supervisor refused startup or enrollment")
+		fmt.Fprintln(os.Stderr, "DriveCloud supervisor refused direct recovery proof or request")
 		os.Exit(2)
 	}
+}
+func refuseInvocation() {
+	fmt.Fprintln(os.Stderr, "DriveCloud direct recovery supervisor refused invocation")
+	os.Exit(2)
+}
+func runDirect(ctx context.Context) error {
+	h, e := ht.OpenHostAuthority(ctx)
+	if e != nil {
+		return e
+	}
+	defer h.Close()
+	if e = h.RequireHost(ctx, ht.GateDaemon); e != nil {
+		return e
+	}
+	return startup.RunDirectRecovery(ctx, h, lifecycle.NewDirectRecovery)
 }

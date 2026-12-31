@@ -3,6 +3,7 @@ package admission
 import (
 	"context"
 	b "telecloud/updatebridge"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -56,6 +57,9 @@ func (s *Service) routeFor(ctx context.Context, ingress, session string, old, ne
 // lock is held, after Resolve and before the accepted state or any effect.
 // Optional missing-route cases require an affirmative never-qualified policy.
 func (s *Service) ApplyReceiptFor(ctx context.Context, c tx.Credentials, j tx.Job) (*tx.ApplyReceipt, error) {
+	if s.requireHost(ctx, ht.GateStillEligible) != nil {
+		return nil, tx.ErrState
+	}
 	s.mu.Lock()
 	g := s.active
 	s.mu.Unlock()

@@ -39,7 +39,7 @@ func (d *Docker) proveEnrollmentUpdater(ctx context.Context, b RuntimeBinding, o
 		return ErrRuntime
 	}
 	var cfg struct{ Env []string }
-	if json.Unmarshal(c.Config, &cfg) != nil || !p.envOK(cfg.Env) || !p.profileFiles() {
+	if json.Unmarshal(c.Config, &cfg) != nil || !p.envOK(cfg.Env) || !p.profileFiles(ctx, d) {
 		return ErrRuntime
 	}
 	found, forwardFound := false, false
@@ -59,7 +59,7 @@ func (d *Docker) proveEnrollmentUpdater(ctx context.Context, b RuntimeBinding, o
 	}
 	pid := filepath.Join(d.proc, strconv.Itoa(c.State.Pid))
 	mi, e := boundedText(filepath.Join(pid, "mountinfo"), 2<<20)
-	if e != nil || !found || forwardFound != cap.enabled() || !p.profileRuntime(pid) || !exactBindFlags(mi, updatePeerSocket, true) {
+	if e != nil || !found || forwardFound != cap.enabled() || !p.profileRuntime(ctx, d, pid) || !exactBindFlags(mi, updatePeerSocket, true) {
 		return ErrRuntime
 	}
 	again, e := d.Observe(ctx, b.Run)

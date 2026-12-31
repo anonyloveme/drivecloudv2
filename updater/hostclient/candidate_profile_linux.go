@@ -3,6 +3,7 @@
 package hostclient
 
 import (
+	"context"
 	"io"
 	"net/url"
 	"os"
@@ -91,7 +92,10 @@ func peerSocket(st os.FileInfo, dev, ino uint64) bool {
 	u := st.Sys().(*syscall.Stat_t)
 	return u.Uid == 0 && u.Gid == 65532 && u.Nlink == 1 && uint64(u.Dev) == dev && u.Ino == ino
 }
-func (p CandidatePlan) profileFiles() bool {
+func (p CandidatePlan) profileFiles(ctx context.Context, d *Docker) bool {
+	if !d.hostReady(ctx) {
+		return false
+	}
 	if !p.Private {
 		return true
 	}
@@ -105,9 +109,17 @@ func (p CandidatePlan) profileFiles() bool {
 	if e != nil || !peerSocket(x, p.UpdatePeerDevice, p.UpdatePeerInode) {
 		return false
 	}
-	return (!p.Backup.Enabled || p.backupHostReady(false)) && (!p.Forward.enabled() || p.Forward.file("/"))
+	return (!p.Backup.Enabled || p.backupHostReady(ctx, d, false)) && (!p.Forward.enabled() || p.Forward.file("/"))
 }
-func (p CandidatePlan) profileRuntime(pid string) bool {
+func (p CandidatePlan) profileRuntime(ctx context.Context, d *Docker, pid string) bool {
+	if !d.hostReady(ctx) {
+		return false
+	}
+	if d.direct && p.Backup.Enabled {
+		if _, _, e := d.directBackupScope(ctx, p, false); e != nil {
+			return false
+		}
+	}
 	if !p.Private {
 		for _, n := range []string{"run/drivecloud-updater/control.sock", "run/drivecloud-bootstrap-auth/control.sock", "run/drivecloud-backup-policy", "run/drivecloud-backup-stage"} {
 			if _, e := os.Lstat(filepath.Join(pid, "root", n)); !os.IsNotExist(e) {

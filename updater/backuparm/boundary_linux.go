@@ -78,10 +78,11 @@ type Config struct {
 	Store    *tx.DiskStore
 }
 type Boundary struct {
-	mu    sync.Mutex
-	cfg   Config
-	hold  *lease
-	roots roots
+	domain mountDomain
+	mu     sync.Mutex
+	cfg    Config
+	hold   *lease
+	roots  roots
 }
 type roots struct{ res, jobs string }
 type lease struct {
@@ -105,7 +106,7 @@ func New(c Config) (*Boundary, error) {
 	if c.Select == nil {
 		return nil, ErrUnavailable
 	}
-	return &Boundary{cfg: c, roots: roots{operatorBase, jobsBase}}, nil
+	return &Boundary{domain: stockMount(), cfg: c, roots: roots{operatorBase, jobsBase}}, nil
 }
 func (b *Boundary) Close() {
 	if b == nil {
@@ -258,15 +259,15 @@ func statns(p Provision) bool {
 	var n unix.Stat_t
 	return unix.Stat("/proc/self/ns/mnt", &n) == nil && uint64(n.Dev) == p.NamespaceDev && n.Ino == p.NamespaceInode
 }
-func validateVolume(base string, p Provision, fd int, dfd int, fresh bool, allowProjection bool) (uint64, error) {
+func validateVolumeDomain(c context.Context, md mountDomain, base string, p Provision, fd int, dfd int, fresh bool, allowProjection bool) (uint64, error) {
 	var a, vol, data, root unix.Stat_t
 	raw, e := mi()
 	if e != nil || !statns(p) || unix.Fstat(fd, &vol) != nil || unix.Lstat(filepath.Join(base, "volume"), &a) != nil || a.Dev != vol.Dev || a.Ino != vol.Ino || vol.Uid != 65532 || vol.Gid != 65532 || vol.Mode&07777 != 0700 || uint64(vol.Dev) != p.StageDev || vol.Ino != p.StageInode || unix.Fstat(dfd, &data) != nil || uint64(data.Dev) != p.DBDev || data.Ino != p.DBInode || unix.Stat("/", &root) != nil || root.Dev == vol.Dev {
 		return 0, ErrUnavailable
 	}
 	id, e := mountID(raw, filepath.Join(base, "volume"))
-	if e != nil && allowProjection {
-		id, e = supervisorMountID(raw, filepath.Join(base, "volume"), os.Getpid(), p.Target)
+	if allowProjection && (e != nil || md.kind != 1) {
+		id, e = md.mount(c, raw, filepath.Join(base, "volume"), os.Getpid(), p.Target)
 	}
 	size, free, t, er := fspace(fd)
 	_, dbfree, _, de := fspace(dfd)
@@ -276,12 +277,12 @@ func validateVolume(base string, p Provision, fd int, dfd int, fresh bool, allow
 	return id, nil
 }
 func checkData(p Provision, fd int, fresh bool, base string) error {
-	return checkDataMode(p, fd, fresh, base, true)
+	return checkDataMode(context.Background(), stockMount(), p, fd, fresh, base, true)
 }
 func checkDataStrict(p Provision, fd int, fresh bool, base string) error {
-	return checkDataMode(p, fd, fresh, base, false)
+	return checkDataMode(context.Background(), stockMount(), p, fd, fresh, base, false)
 }
-func checkDataMode(p Provision, fd int, fresh bool, base string, allowProjection bool) error {
+func checkDataMode(c context.Context, md mountDomain, p Provision, fd int, fresh bool, base string, allowProjection bool) error {
 	full, e := filepath.EvalSymlinks(p.DBPath)
 	if e != nil || full != p.DBPath {
 		return ErrUnavailable
@@ -291,7 +292,7 @@ func checkDataMode(p Provision, fd int, fresh bool, base string, allowProjection
 		return ErrUnavailable
 	}
 	defer unix.Close(df)
-	_, e = validateVolume(base, p, fd, df, fresh, allowProjection)
+	_, e = validateVolumeDomain(c, md, base, p, fd, df, fresh, allowProjection)
 	return e
 }
 func cleanVolume(fd int) bool {
@@ -321,8 +322,8 @@ func claimRead(base string) (string, error) {
 	}
 	return string(r), nil
 }
-func (b *Boundary) reserve(s Selection, job string) (*lease, error) {
-	if os.Geteuid() != 0 {
+func (b *Boundary) reserve(c context.Context, s Selection, job string) (*lease, error) {
+	if os.Geteuid() != 0 || b.domain.check(c, s.Target) != nil {
 		return nil, ErrUnavailable
 	}
 	p, base, e := loadGrant(b.roots.res, s)
@@ -335,7 +336,7 @@ func (b *Boundary) reserve(s Selection, job string) (*lease, error) {
 	}
 	fresh := claimed == ""
 	if l := b.hold; l != nil && l.selected == s && l.grant == p {
-		if checkData(p, int(l.vol.Fd()), fresh, base) != nil {
+		if checkDataMode(c, b.domain, p, int(l.vol.Fd()), fresh, base, true) != nil {
 			return nil, ErrUnavailable
 		}
 		return l, nil
@@ -363,7 +364,7 @@ func (b *Boundary) reserve(s Selection, job string) (*lease, error) {
 		return nil, ErrUnavailable
 	}
 	l.vol, _, e = checkedDir(filepath.Join(base, "volume"), 65532, 65532, 0700)
-	if e != nil || checkData(p, int(l.vol.Fd()), fresh, base) != nil || fresh && !cleanVolume(int(l.vol.Fd())) {
+	if e != nil || checkDataMode(c, b.domain, p, int(l.vol.Fd()), fresh, base, true) != nil || fresh && !cleanVolume(int(l.vol.Fd())) {
 		return nil, ErrUnavailable
 	}
 	if b.cfg.HostMount == nil {
@@ -383,7 +384,7 @@ func (b *Boundary) Preflight(c context.Context, n tx.Identity) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, e := b.reserve(s, "")
+	l, e := b.reserve(c, s, "")
 	if e != nil {
 		return e
 	}
@@ -446,7 +447,7 @@ func provision(c context.Context, b *Boundary, l *lease, job string) (hc.Candida
 		return no, ErrUnavailable
 	}
 	defer j.Close()
-	if oneJob(l.base, job) != nil {
+	if b.domain.check(c, p.Target) != nil || oneJob(l.base, job) != nil {
 		return no, ErrUnavailable
 	}
 	policy, e := createPolicy(j, filepath.Join(jp, "backup-policy"))
@@ -463,7 +464,7 @@ func provision(c context.Context, b *Boundary, l *lease, job string) (hc.Candida
 	if e != nil {
 		return no, e
 	}
-	id, isMounted := supervisorMountID(raw, stage, os.Getpid(), p.Target)
+	id, isMounted := b.domain.mount(c, raw, stage, os.Getpid(), p.Target)
 	if isMounted != nil {
 		// Refuse to mount over an unexpected existing mount or nonempty directory.
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -496,14 +497,14 @@ func provision(c context.Context, b *Boundary, l *lease, job string) (hc.Candida
 		if e != nil {
 			return no, e
 		}
-		id, isMounted = supervisorMountID(raw, stage, os.Getpid(), p.Target)
+		id, isMounted = b.domain.mount(c, raw, stage, os.Getpid(), p.Target)
 	}
 	dest, ds, e := checkedDir(stage, 65532, 65532, 0700)
 	if e != nil || isMounted != nil {
 		return no, ErrUnavailable
 	}
 	defer dest.Close()
-	if uint64(ds.Dev) != p.StageDev || ds.Ino != p.StageInode || checkData(p, int(l.vol.Fd()), false, l.base) != nil {
+	if uint64(ds.Dev) != p.StageDev || ds.Ino != p.StageInode || checkDataMode(c, b.domain, p, int(l.vol.Fd()), false, l.base, true) != nil {
 		return no, ErrUnavailable
 	}
 	return hc.CandidateBackupCaps{Enabled: true, ArtifactSHA: p.Target.ArtifactSHA256, StageDev: p.StageDev, StageInode: p.StageInode, StageMountID: id, CapacityBytes: p.CapacityBytes, DBMaxBytes: p.DBMaxBytes, WALReserveBytes: p.WALReserveBytes, ChunkBytes: p.ChunkBytes, PolicyDev: uint64(policy.Dev), PolicyInode: policy.Ino}, nil
@@ -519,7 +520,7 @@ func (b *Boundary) PreparePrivate(c context.Context, x hc.RuntimeIntent) (hc.Can
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, e := b.reserve(s, x.Job)
+	l, e := b.reserve(c, s, x.Job)
 	if e != nil {
 		return no, e
 	}

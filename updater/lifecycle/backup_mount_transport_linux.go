@@ -16,6 +16,7 @@ import (
 	up "telecloud/updater"
 	b "telecloud/updater/backuparm"
 	hc "telecloud/updater/hostclient"
+	ht "telecloud/updater/hosttransition"
 	"telecloud/updater/startup"
 	tx "telecloud/updater/transaction"
 	"time"
@@ -41,8 +42,11 @@ type backupMountTransportReply struct {
 }
 
 func backupMountRequestOK(r backupMountTransportRequest, now int64) bool {
-	x := projectionRequest{1, r.Binding, r.Request.Target.ArtifactSHA256, r.Nonce, r.Issued, r.Expires}
-	if r.Format != 1 || !validProjectionRequest(x, now) || r.Parent.PID <= 1 || r.Parent.StartTicks == 0 || r.Parent.NSDev == 0 || r.Parent.NSIno == 0 || !r.Request.Target.Valid() || !hexN(r.Request.Job, 32) || r.Request.Job != r.Binding.Job {
+	return backupMountRequestFor(r, now, 1)
+}
+func backupMountRequestFor(r backupMountTransportRequest, now int64, format uint8) bool {
+	x := projectionRequest{int(format), r.Binding, r.Request.Target.ArtifactSHA256, r.Nonce, r.Issued, r.Expires}
+	if r.Format != int(format) || !validProjectionFor(x, now, format) || r.Parent.PID <= 1 || r.Parent.StartTicks == 0 || r.Parent.NSDev == 0 || r.Parent.NSIno == 0 || !r.Request.Target.Valid() || !hexN(r.Request.Job, 32) || r.Request.Job != r.Binding.Job {
 		return false
 	}
 	switch r.Request.Kind {
@@ -119,19 +123,25 @@ func actualMountJob(st *tx.DiskStore, r backupMountTransportRequest) error {
 	if e != nil || hash(s) != r.Binding.StateSHA || s.Revision != r.Binding.Revision || s.Job == nil || s.Job.ID != r.Request.Job || s.Job.Next != r.Request.Target || s.Job.Old != s.Installed || string(s.Job.Phase) != r.Binding.Phase || s.Job.Irreversible {
 		return errProof
 	}
+	if r.Format == 2 && s.Job.ApplyReceipt == nil {
+		return errProof
+	}
 	if a := s.Job.ApplyReceipt; a != nil && (!a.ValidFor(*s.Job) || a.ActorSHA != r.Binding.ActorSHA || a.CredentialSHA != r.Binding.CredentialSHA) {
 		return errProof
 	}
 	return nil
 }
 func hostBackupMountProvider(st *tx.DiskStore) func(context.Context, b.HostMountRequest) error {
+	return legacyDomain().hostBackupMountProvider(st)
+}
+func (dm recoveryDomain) hostBackupMountProvider(st *tx.DiskStore) func(context.Context, b.HostMountRequest) error {
 	return func(ctx context.Context, req b.HostMountRequest) error {
 		if ctx == nil || ctx.Err() != nil || !trustedProjectionRunner() {
 			return errProof
 		}
 		ctx, cancel := context.WithTimeout(ctx, projectionTTL*time.Second)
 		defer cancel()
-		binding, e := currentProjectionBinding(st)
+		binding, e := dm.binding(ctx, st)
 		if e != nil {
 			return errProof
 		}
@@ -148,8 +158,8 @@ func hostBackupMountProvider(st *tx.DiskStore) func(context.Context, b.HostMount
 			return errProof
 		}
 		now := time.Now().Unix()
-		r := backupMountTransportRequest{1, binding, p, req, nonce, now, now + projectionTTL}
-		if !backupMountRequestOK(r, now) || actualMountJob(st, r) != nil {
+		r := backupMountTransportRequest{int(dm.kind), binding, p, req, nonce, now, now + projectionTTL}
+		if !backupMountRequestFor(r, now, dm.kind) || actualMountJob(st, r) != nil {
 			return errProof
 		}
 		raw, e := json.Marshal(r)
@@ -168,10 +178,10 @@ func hostBackupMountProvider(st *tx.DiskStore) func(context.Context, b.HostMount
 			return errProof
 		}
 		var reply backupMountTransportReply
-		if up.CanonicalDecode(out.buffer.Bytes(), &reply) != nil || reply.Request != r || !reply.OK || !backupMountRequestOK(r, time.Now().Unix()) {
+		if up.CanonicalDecode(out.buffer.Bytes(), &reply) != nil || reply.Request != r || !reply.OK || !backupMountRequestFor(r, time.Now().Unix(), dm.kind) {
 			return errProof
 		}
-		after, e := currentProjectionBinding(st)
+		after, e := dm.binding(ctx, st)
 		if e != nil || after != binding || actualMountJob(st, r) != nil {
 			return errProof
 		}
@@ -191,16 +201,30 @@ func sameHostNamespace(peer b.DockerMountPeer) bool {
 	return e == nil && os.SameFile(s, d)
 }
 func MountTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) error {
+	return legacyDomain().mountTransactionBackup(ctx, in, out)
+}
+func MountDirectTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) error {
+	dm, close, e := directHelper(ctx, ht.GateMountHelper)
+	if e != nil {
+		return errProof
+	}
+	defer close()
+	return dm.mountTransactionBackup(ctx, in, out)
+}
+func (dm recoveryDomain) mountTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) error {
 	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || os.Getegid() != 0 {
 		return errProof
 	}
 	raw, e := io.ReadAll(io.LimitReader(in, 8193))
 	var r backupMountTransportRequest
-	if e != nil || len(raw) > 8192 || up.CanonicalDecode(raw, &r) != nil || !backupMountRequestOK(r, time.Now().Unix()) {
+	if e != nil || len(raw) > 8192 || up.CanonicalDecode(raw, &r) != nil || !backupMountRequestFor(r, time.Now().Unix(), dm.kind) {
 		return errProof
 	}
 	cg, e := os.ReadFile("/proc/self/cgroup")
 	if e != nil || !strings.Contains(string(cg), "0::/system.slice/"+backupMountPrefix+r.Nonce+".service\n") {
+		return errProof
+	}
+	if !dm.allowed(ctx, ht.GateMountHelper) {
 		return errProof
 	}
 	st, e := tx.OpenDiskStore(startup.TransactionDir)
@@ -208,7 +232,7 @@ func MountTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) er
 		return errProof
 	}
 	defer st.Close()
-	before, e := currentProjectionBinding(st)
+	before, e := dm.binding(ctx, st)
 	if e != nil || before != r.Binding || actualMountJob(st, r) != nil {
 		return errProof
 	}
@@ -220,15 +244,37 @@ func MountTransactionBackup(ctx context.Context, in io.Reader, out io.Writer) er
 	if e != nil || !sameHostNamespace(peer) {
 		return errProof
 	}
-	sel, carry, e := backupMountAuthority(ctx, st, r.Request)
+	sel, carry, e := dm.mountAuthority(ctx, st, r.Request)
 	if e != nil {
 		return errProof
 	}
-	if e = b.ExecuteHostMount(ctx, r.Request, r.Parent.PID, peer, sel, carry); e != nil {
+	switch dm.kind {
+	case 1:
+		e = b.ExecuteHostMount(ctx, r.Request, r.Parent.PID, peer, sel, carry)
+	case 2:
+		scope, er := ht.ReadFirstB9Scope(ctx, dm.host)
+		if er != nil {
+			return errProof
+		}
+		state, er := st.Load()
+		if er != nil || state.Job == nil || state.Job.Next != r.Request.Target || !projectionStateAccepted(state, scope.Base(), scope.Target(), func(i tx.Identity) (tx.Identity, string, error) { return completedProjectionParent(st, i) }) {
+			return errProof
+		}
+		if state.Installed == scope.Base() {
+			e = b.ExecuteDirectHostMount(ctx, r.Request, r.Parent.PID, peer, sel, carry, dm.host)
+		} else {
+			// Only the independently qualified post-firstB9 lineage, never
+			// a structurally plausible future sequence or a foreign history.
+			e = b.ExecuteQualifiedCarryMount(ctx, r.Request, r.Parent.PID, peer, sel, carry, dm.host, scope)
+		}
+	default:
 		return errProof
 	}
-	after, e := currentProjectionBinding(st)
-	if e != nil || after != before || actualMountJob(st, r) != nil || !backupMountRequestOK(r, time.Now().Unix()) {
+	if e != nil {
+		return errProof
+	}
+	after, e := dm.binding(ctx, st)
+	if e != nil || after != before || actualMountJob(st, r) != nil || !backupMountRequestFor(r, time.Now().Unix(), dm.kind) {
 		return errProof
 	}
 	p, e := mountParent(r.Parent.PID, before)
@@ -258,7 +304,13 @@ func stageGrantMatches(intent hc.RuntimeIntent, grant b.Provision) bool {
 
 // Independently resolve stock signed target and protected pool/carry grants.
 func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMountRequest) (b.Selection, *b.HostMountCarryAuthority, error) {
+	return legacyDomain().mountAuthority(ctx, st, req)
+}
+func (dm recoveryDomain) mountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMountRequest) (b.Selection, *b.HostMountCarryAuthority, error) {
 	var no b.Selection
+	if !dm.allowed(ctx, ht.GateMountHelper) {
+		return no, nil, errProof
+	}
 	s, e := st.Load()
 	if e != nil || s.Job == nil || s.Job.ID != req.Job || s.Job.Next != req.Target || s.Job.Old != s.Installed {
 		return no, nil, errProof
@@ -267,8 +319,26 @@ func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMount
 	if e != nil {
 		return no, nil, errProof
 	}
-	ext, cap, on, e := firstBExtension(p)
-	if e != nil || !on {
+	var base, first tx.Identity
+	var cap approvedCapability
+	switch dm.kind {
+	case 1:
+		ext, a, on, er := firstBExtension(p)
+		if er != nil || !on {
+			return no, nil, errProof
+		}
+		base, first, cap = ext.Base, ext.FirstB, a
+	case 2:
+		pol, er := up.LoadTrustedPolicy(etc + "/policy.json")
+		if er != nil {
+			return no, nil, errProof
+		}
+		a, scope, er := dm.capability(ctx, p, dm.host.Base(), pol)
+		if er != nil || scope == nil || s.Installed == scope.Base() && !scope.CurrentFirstB(ctx, req.Target) {
+			return no, nil, errProof
+		}
+		base, first, cap = scope.Base(), scope.Target(), a
+	default:
 		return no, nil, errProof
 	}
 	var intent hc.RuntimeIntent
@@ -278,8 +348,8 @@ func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMount
 			return no, nil, errProof
 		}
 	}
-	if s.Installed == ext.Base {
-		if req.Target != ext.FirstB || req.Kind == b.HostMountCarry {
+	if s.Installed == base {
+		if req.Target != first || req.Kind == b.HostMountCarry {
 			return no, nil, errProof
 		}
 		if req.Kind == b.HostMountStage {
@@ -293,7 +363,7 @@ func backupMountAuthority(ctx context.Context, st *tx.DiskStore, req b.HostMount
 	}
 	// Construct the stock manager only for its read-only qualified selection and
 	// carry observation. Never enter engine/apply; explicitly refuse any fetch.
-	_, h, e := New(ctx, st)
+	_, h, e := newDomainFactory(ctx, st, dm)
 	if e != nil {
 		return no, nil, errProof
 	}

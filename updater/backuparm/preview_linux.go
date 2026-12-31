@@ -14,7 +14,7 @@ import (
 // Preview is advisory: no mkdir, file create/write/rename, flock, mount, open_tree,
 // job selection, resource claim or Telegram operation. Preflight, not Preview,
 // must be used after an authorized click and before entering maintenance.
-func stageReadOnly(c context.Context, daemon func(context.Context) (DockerMountPeer, error), base string, g Provision, wantClean, allowProjection bool) error {
+func stageReadOnly(c context.Context, md mountDomain, daemon func(context.Context) (DockerMountPeer, error), base string, g Provision, wantClean, allowProjection bool) error {
 	if c == nil || c.Err() != nil || daemon == nil || !g.valid(g.Target, time.Now().Unix()) {
 		return ErrUnavailable
 	}
@@ -28,7 +28,7 @@ func stageReadOnly(c context.Context, daemon func(context.Context) (DockerMountP
 		return e
 	}
 	defer f.Close()
-	if checkDataMode(g, int(f.Fd()), true, base, allowProjection) != nil || wantClean && !cleanVolume(int(f.Fd())) {
+	if checkDataMode(c, md, g, int(f.Fd()), true, base, allowProjection) != nil || wantClean && !cleanVolume(int(f.Fd())) {
 		return ErrUnavailable
 	}
 	p, e := daemon(c)
@@ -58,7 +58,7 @@ func (w *Boundary) Preview(c context.Context, n tx.Identity) error {
 	if e != nil || owner != "" {
 		return ErrUnavailable
 	}
-	return stageReadOnly(c, w.cfg.Daemon, dir, p, true, true)
+	return stageReadOnly(c, w.domain, w.cfg.Daemon, dir, p, true, true)
 }
 func (w *CarryBoundary) Preview(c context.Context, n tx.Identity) error {
 	p, s, pr, e := w.rootCheck(c, n)
@@ -85,7 +85,7 @@ func (w *CarryBoundary) Preview(c context.Context, n tx.Identity) error {
 	slot := p.Slots[f.NextSlot]
 	now := time.Now().Unix()
 	g := Provision{Version: 1, Purpose: "dedicated-release-B-staging", Target: n, DBPath: f.Current.Data.Path, DBDev: f.Current.Data.Dev, DBInode: f.Current.Data.Ino, StageDev: slot.Dev, StageInode: slot.Ino, StageMountID: slot.MountID, NamespaceDev: p.NSDev, NamespaceInode: p.NSIno, CapacityBytes: slot.Capacity, DBMaxBytes: p.DBMax, WALReserveBytes: p.WALReserve, ChunkBytes: p.Chunk, Issued: now - 1, Expires: now + 60}
-	return stageReadOnly(c, w.Cfg.Daemon, src, g, true, false)
+	return stageReadOnly(c, stockMount(), w.Cfg.Daemon, src, g, true, false)
 }
 
 // VerifyBootstrapPool ensures the first B reservation matches the actual
@@ -106,7 +106,7 @@ func (w *Boundary) bootstrapPool(c context.Context, n tx.Identity, sel CarrySele
 	if e != nil {
 		return e
 	}
-	if stageReadOnly(c, w.cfg.Daemon, dir, g, true, true) != nil {
+	if stageReadOnly(c, w.domain, w.cfg.Daemon, dir, g, true, true) != nil {
 		return ErrUnavailable
 	}
 	r := CarryBoundary{Cfg: CarryConfig{Resolve: func(context.Context, tx.Identity) (CarrySelection, error) { return sel, nil }}, poolRoot: pools}
@@ -120,7 +120,7 @@ func (w *Boundary) bootstrapPool(c context.Context, n tx.Identity, sel CarrySele
 		copy.StageInode = v.Ino
 		copy.StageMountID = v.MountID
 		copy.CapacityBytes = v.Capacity
-		if e = stageReadOnly(c, w.cfg.Daemon, filepath.Join(src, "slot"+strconv.Itoa(i)), copy, true, true); e != nil {
+		if e = stageReadOnly(c, w.domain, w.cfg.Daemon, filepath.Join(src, "slot"+strconv.Itoa(i)), copy, true, true); e != nil {
 			return e
 		}
 	}

@@ -15,8 +15,8 @@ import (
 // A clone pathname isn't a proof. Check all four roots are different inodes
 // (including alternate bind mount aliases), plus immutable ELF and per-job
 // controls. The transaction separately re-proves snapshot hashes + source seal.
-func (p CandidatePlan) boundaryFiles() bool {
-	if !p.inode() || !p.profileFiles() {
+func (p CandidatePlan) boundaryFiles(ctx context.Context, d *Docker) bool {
+	if !p.inode() || !p.profileFiles(ctx, d) {
 		return false
 	}
 	root := p.root()
@@ -54,11 +54,11 @@ func (p CandidatePlan) boundaryFiles() bool {
 	return true
 }
 func (d *Docker) candidateBinding(ctx context.Context, p CandidatePin, s dcState) bool {
-	if ctx == nil || ctx.Err() != nil || !s.Running || s.Pid < 2 || !p.Plan.boundaryFiles() {
+	if ctx == nil || ctx.Err() != nil || !s.Running || s.Pid < 2 || !p.Plan.boundaryFiles(ctx, d) {
 		return false
 	}
 	pid := filepath.Join(d.proc, strconv.Itoa(s.Pid))
-	if !p.Plan.profileRuntime(pid) {
+	if !p.Plan.profileRuntime(ctx, d, pid) {
 		return false
 	}
 	expected := map[string]bool{}

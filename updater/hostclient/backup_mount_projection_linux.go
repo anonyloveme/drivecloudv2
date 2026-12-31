@@ -5,6 +5,7 @@ package hostclient
 import (
 	"bytes"
 	"context"
+	ht "telecloud/updater/hosttransition"
 	"telecloud/updater/mountprojection"
 	tx "telecloud/updater/transaction"
 	"time"
@@ -16,6 +17,21 @@ func ProjectedMountID(raw []byte, path string, pid int, expected tx.Identity) (u
 	if !mountprojection.FirstBTarget(expected) {
 		return 0, ErrRuntime
 	}
+	return projectedDaemonMountID(context.Background(), raw, path, pid, func(ctx context.Context, d int) (uint64, error) {
+		return mountprojection.Duplicate(raw, path, pid, d, expected)
+	})
+}
+
+func ProjectedMountIDFirstB9(ctx context.Context, raw []byte, path string, pid int, expected tx.Identity, a *ht.FirstB9ScopeAuthority) (uint64, error) {
+	if ctx == nil || a == nil || expected != a.Target() || !ht.DirectFirstB9Target(expected) || a.Require(ctx) != nil {
+		return 0, ErrRuntime
+	}
+	return projectedDaemonMountID(ctx, raw, path, pid, func(ctx context.Context, d int) (uint64, error) {
+		return mountprojection.DuplicateFirstB9(ctx, raw, path, pid, d, expected, a)
+	})
+}
+
+func projectedDaemonMountID(parent context.Context, raw []byte, path string, pid int, duplicate func(context.Context, int) (uint64, error)) (uint64, error) {
 	count := 0
 	for _, l := range bytes.Split(raw, []byte{'\n'}) {
 		f := bytes.Fields(l)
@@ -26,7 +42,7 @@ func ProjectedMountID(raw []byte, path string, pid int, expected tx.Identity) (u
 	if count != 2 {
 		return 0, ErrRuntime
 	}
-	ctx, end := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, end := context.WithTimeout(parent, 10*time.Second)
 	defer end()
 	sha, e := mountprojection.DaemonDigest()
 	if e != nil {
@@ -36,7 +52,7 @@ func ProjectedMountID(raw []byte, path string, pid int, expected tx.Identity) (u
 	if e != nil {
 		return 0, ErrRuntime
 	}
-	id, e := mountprojection.Duplicate(raw, path, pid, d.PID, expected)
+	id, e := duplicate(ctx, d.PID)
 	if e != nil {
 		return 0, ErrRuntime
 	}
@@ -46,7 +62,28 @@ func ProjectedMountID(raw []byte, path string, pid int, expected tx.Identity) (u
 	}
 	return id, nil
 }
-func (p CandidatePlan) supervisorBackupMount(raw []byte, path string, id uint64, pid int) bool {
+func (p CandidatePlan) supervisorBackupMount(ctx context.Context, d *Docker, raw []byte, path string, id uint64, pid int, scope *ht.FirstB9ScopeAuthority, target tx.Identity) bool {
+	if !d.hostReady(ctx) {
+		return false
+	}
+	// In recovery mode even the unique row is no shortcut: actual scope and
+	// exact durable intent were verified by this client's directBackupScope.
+	if d.direct {
+		if scope == nil || !target.Valid() || scope.Require(ctx) != nil {
+			return false
+		}
+		if backupMount(string(raw), path, id) {
+			return true
+		}
+		if target != scope.Target() {
+			return false
+		} // later carry never uses first-B duplicate allowance
+		n, e := ProjectedMountIDFirstB9(ctx, raw, path, pid, target, scope)
+		return e == nil && id > 0 && n == id
+	}
+	if scope != nil || target.Valid() {
+		return false
+	}
 	if backupMount(string(raw), path, id) {
 		return true
 	}

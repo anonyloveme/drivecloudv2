@@ -13,6 +13,7 @@ import (
 	b "telecloud/updatebridge"
 	up "telecloud/updater"
 	"telecloud/updater/authevidence"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -62,6 +63,10 @@ type grant struct {
 	receipted             bool
 }
 type Service struct {
+	// Only the separately typed NewDirect constructor marks recovery mode.
+	// Legacy constructors remain stock, not a fallback from a failed direct proof.
+	direct            bool
+	host              *ht.HostAuthority
 	Engine            *tx.Engine
 	readyFor          func(context.Context, tx.Identity, tx.Identity) error
 	requireApplyRoute func(context.Context, tx.Identity, tx.Identity) (bool, error)
@@ -75,6 +80,19 @@ type Service struct {
 	mu                sync.Mutex
 	grant, active     grant
 	nextScan          time.Time
+}
+
+func (s *Service) requireHost(ctx context.Context, point ht.GatePoint) error {
+	if s == nil {
+		return tx.ErrState
+	}
+	if !s.direct {
+		return nil
+	}
+	if s.host == nil || s.host.RequireHost(ctx, point) != nil {
+		return tx.ErrState
+	}
+	return nil
 }
 
 func sum(v []byte) string { h := sha256.Sum256(v); return hex.EncodeToString(h[:]) }
@@ -119,9 +137,15 @@ func (s *Service) assertCurrent(ctx context.Context, old tx.Identity) error {
 	return nil
 }
 func (s *Service) FetchSelected(ctx context.Context, old, next tx.Identity, w io.Writer) error {
+	if s.requireHost(ctx, ht.GateFetchSelected) != nil {
+		return tx.ErrState
+	}
 	return s.catalog.FetchSelected(ctx, old, next, w)
 }
 func (s *Service) Resolve(ctx context.Context, c tx.Credentials, sel tx.Selection, old tx.Identity) (tx.Identity, error) {
+	if s.requireHost(ctx, ht.GateResolve) != nil {
+		return tx.Identity{}, tx.ErrState
+	}
 	s.mu.Lock()
 	g := s.grant
 	s.grant = grant{}
@@ -153,6 +177,9 @@ func (s *Service) Resolve(ctx context.Context, c tx.Credentials, sel tx.Selectio
 	return g.next, nil
 }
 func (s *Service) StillEligible(ctx context.Context, next tx.Identity, session string) error {
+	if s.requireHost(ctx, ht.GateStillEligible) != nil {
+		return tx.ErrState
+	}
 	s.mu.Lock()
 	g := s.active
 	s.mu.Unlock()
@@ -176,6 +203,9 @@ func (s *Service) StillEligible(ctx context.Context, next tx.Identity, session s
 	return nil
 }
 func (s *Service) issue(ctx context.Context, st tx.State, session string, pass []byte, sel tx.Selection, ingress string) (string, error) {
+	if s.requireHost(ctx, ht.GateIssueApproval) != nil {
+		return "", tx.ErrState
+	}
 	if !st.AllowsNew() || s.assertCurrent(ctx, st.Installed) != nil {
 		return "", tx.ErrBusy
 	}
@@ -218,6 +248,9 @@ func (s *Service) issue(ctx context.Context, st tx.State, session string, pass [
 }
 func fail(e string) b.Response { return b.Response{Protocol: b.Version, Error: e} }
 func (s *Service) view(ctx context.Context, st tx.State, refresh bool) (*b.View, error) {
+	if s.requireHost(ctx, ht.GateCheckLedger) != nil {
+		return nil, tx.ErrState
+	}
 	v := &b.View{Installed: project(st.Installed)}
 	if j := st.Job; j != nil {
 		v.Transaction = &b.Progress{ID: j.ID, Phase: string(j.Phase), Target: project(j.Next)}
@@ -248,6 +281,10 @@ func (s *Service) view(ctx context.Context, st tx.State, refresh bool) (*b.View,
 	return v, nil
 }
 func (s *Service) Handle(ctx context.Context, r b.Request) b.Response {
+	if s.requireHost(ctx, ht.GateAdmissionHandle) != nil {
+		clear(r.Password)
+		return fail("update_service_unavailable")
+	}
 	if s == nil || s.Engine == nil || r.Protocol != b.Version {
 		return fail("update_not_provisioned")
 	}
@@ -283,6 +320,9 @@ func (s *Service) Handle(ctx context.Context, r b.Request) b.Response {
 		if _, e = s.check(ctx, st.Installed, r.Session); e != nil {
 			return fail("update_admin_session_required")
 		}
+		if s.requireHost(ctx, ht.GateAdmissionHandle) != nil {
+			return fail("update_service_unavailable")
+		}
 		return b.Response{Protocol: b.Version, View: v}
 	}
 	if r.Command != "apply" || r.Selection == nil || !r.Selection.Valid() {
@@ -304,6 +344,14 @@ func (s *Service) Handle(ctx context.Context, r b.Request) b.Response {
 		default:
 			return fail("update_service_unavailable")
 		}
+	}
+	if s.requireHost(ctx, ht.GateEngineStart) != nil {
+		s.mu.Lock()
+		if same(s.grant.ticketSHA, sum([]byte(ticket))) {
+			s.grant = grant{}
+		}
+		s.mu.Unlock()
+		return fail("update_service_unavailable")
 	}
 	id, e := s.Engine.Start(ctx, tx.Credentials{SessionProof: r.Session, Approval: ticket}, sel)
 	s.mu.Lock()

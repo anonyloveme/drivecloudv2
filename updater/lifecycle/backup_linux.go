@@ -66,7 +66,7 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 	if !ok || m.H == nil || c.Err() != nil {
 		return nil, errProof
 	}
-	find := func(n tx.Identity) (approvedCapability, backuparm.Selection, error) {
+	find := func(c context.Context, n tx.Identity) (approvedCapability, backuparm.Selection, error) {
 		var a approvedCapability
 		var z backuparm.Selection
 		p, e := up.LoadTrustedPolicy(etc + "/policy.json")
@@ -83,6 +83,16 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 
 		g, first, e := installedGenesis(s.Installed)
 		if e != nil || !first {
+			return a, z, errProof
+		}
+		if m.domain.kind == 2 {
+			a, scope, er := m.domain.capability(c, m.Policy, g.Identity, p)
+			if er != nil || s.Installed != g.Identity || scope == nil || !scope.CurrentFirstB(c, n) {
+				return a, z, errProof
+			}
+			return a, backuparm.Selection{Target: n, ProvisionSHA: scope.ProvisionSHA()}, nil
+		}
+		if m.domain.kind != 1 {
 			return a, z, errProof
 		}
 		a, extended, e := capabilityFor(m.Policy, g.Identity)
@@ -107,11 +117,11 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		if c.Err() != nil {
 			return backuparm.Selection{}, errProof
 		}
-		_, sel, e := find(n)
+		_, sel, e := find(c, n)
 		return sel, e
 	}, Docker: m.H.Docker, Store: st}
 	if m.H.Docker.MountProjectionProvider != nil {
-		cfg.HostMount = hostBackupMountProvider(st)
+		cfg.HostMount = m.domain.hostBackupMountProvider(st)
 	}
 	cfg.Review = func(c context.Context, x hc.RuntimeIntent, p hc.CandidatePin, o hc.Observed, r hc.PromotionReceipt) (hc.ExplicitBackupReview, hostbackup.Trust, hostbackup.ReleaseReceipt, error) {
 		var tr hostbackup.Trust
@@ -124,7 +134,7 @@ func protectedBackup(c context.Context, m *Manager) (BackupBoundary, error) {
 		if e != nil || v.Format == 0 {
 			return bad, tr, rel, e
 		}
-		cap, sel, e := find(x.Next)
+		cap, sel, e := find(c, x.Next)
 		if e != nil || sel.Target != x.Next || sel.Standard || r.CID != p.CID || r.Process != o.Process {
 			return bad, tr, rel, errProof
 		}

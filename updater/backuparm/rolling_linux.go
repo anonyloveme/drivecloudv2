@@ -18,6 +18,7 @@ import (
 	"telecloud/backupwire"
 	"telecloud/hostbackup"
 	hc "telecloud/updater/hostclient"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -80,6 +81,15 @@ type CarryBoundary struct {
 }
 
 func NewCarry(c CarryConfig) (*CarryBoundary, error) {
+	return newCarryDomain(c, stockMount())
+}
+func NewDirectCarry(c CarryConfig, h *ht.HostAuthority) (*CarryBoundary, error) {
+	if h == nil || c.HostMount == nil || h.RequireHost(context.Background(), ht.GateBackupSelection) != nil {
+		return nil, ErrUnavailable
+	}
+	return newCarryDomain(c, mountDomain{kind: 3, host: h})
+}
+func newCarryDomain(c CarryConfig, md mountDomain) (*CarryBoundary, error) {
 	if c.Resolve == nil || c.Before == nil || c.ObservePrior == nil {
 		return nil, ErrUnavailable
 	}
@@ -90,6 +100,10 @@ func NewCarry(c CarryConfig) (*CarryBoundary, error) {
 		}
 		return w.selection, nil
 	}})
+	if e != nil {
+		return nil, e
+	}
+	b.domain = md
 	w.base = b
 	return w, e
 }

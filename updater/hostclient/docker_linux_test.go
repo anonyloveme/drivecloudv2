@@ -70,12 +70,12 @@ func fixture(t *testing.T) *runtimeFixture {
 			w.WriteHeader(404)
 		}
 	}))
-	f.d = &Docker{&http.Client{Transport: echo(func(r *http.Request) (*http.Response, error) {
+	f.d = &Docker{client: &http.Client{Transport: echo(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.URL.Scheme = "http"
 		r.URL.Host = strings.TrimPrefix(f.sv.URL, "http://")
 		return http.DefaultTransport.RoundTrip(r)
-	})}, p, nil}
+	})}, proc: p}
 	t.Cleanup(f.sv.Close)
 	return f
 }

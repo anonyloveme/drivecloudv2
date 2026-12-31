@@ -14,6 +14,7 @@ import (
 	"syscall"
 	up "telecloud/updater"
 	hc "telecloud/updater/hostclient"
+	ht "telecloud/updater/hosttransition"
 	"telecloud/updater/startup"
 	tx "telecloud/updater/transaction"
 	"time"
@@ -25,6 +26,9 @@ const projectionTTL = 20
 const projectionMax = 4 << 20
 
 type projectionBinding struct {
+	HostInstallSHA                                                                                 string `json:",omitempty"`
+	OldHostSHA                                                                                     string `json:",omitempty"`
+	ScopeSHA                                                                                       string `json:",omitempty"`
 	StateSHA, ProfileSHA, ExtensionSHA, ActorSHA, CredentialSHA, BootID, Job, Phase, SupervisorSHA string
 	Revision, SupervisorDev, SupervisorIno                                                         uint64
 }
@@ -40,13 +44,28 @@ type projectionReply struct {
 }
 
 func validProjectionRequest(r projectionRequest, now int64) bool {
+	return validProjectionFor(r, now, 1)
+}
+func validProjectionFor(r projectionRequest, now int64, format uint8) bool {
 	b := r.Binding
+	switch format {
+	case 1:
+		if b.HostInstallSHA != "" || b.OldHostSHA != "" || b.ScopeSHA != "" {
+			return false
+		}
+	case 2:
+		if !validSHA(b.HostInstallSHA) || !validSHA(b.OldHostSHA) || !validSHA(b.ScopeSHA) {
+			return false
+		}
+	default:
+		return false
+	}
 	for _, p := range []string{b.StateSHA, b.ProfileSHA, b.ExtensionSHA, b.ActorSHA, b.CredentialSHA, b.SupervisorSHA, r.InventorySHA, r.Nonce} {
 		if !hexN(p, 64) {
 			return false
 		}
 	}
-	if len(b.BootID) != 36 || b.Revision == 0 || b.SupervisorDev == 0 || b.SupervisorIno == 0 || r.Format != 1 || r.Issued <= 0 || r.Issued > now || now >= r.Expires || r.Expires-r.Issued != projectionTTL {
+	if len(b.BootID) != 36 || b.Revision == 0 || b.SupervisorDev == 0 || b.SupervisorIno == 0 || r.Format != int(format) || r.Issued <= 0 || r.Issued > now || now >= r.Expires || r.Expires-r.Issued != projectionTTL {
 		return false
 	}
 	if b.Job == "" {
@@ -302,6 +321,9 @@ func trustedProjectionRunner() bool {
 	}
 }
 func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
+	return legacyDomain().projectionProvider(st)
+}
+func (dm recoveryDomain) projectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 	return func(ctx context.Context, inv string) (hc.MountProjection, error) {
 		var no hc.MountProjection
 		if ctx == nil || ctx.Err() != nil || !trustedProjectionRunner() {
@@ -309,7 +331,7 @@ func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 		}
 		ctx, cancel := context.WithTimeout(ctx, projectionTTL*time.Second)
 		defer cancel()
-		b, e := currentProjectionBinding(st)
+		b, e := dm.binding(ctx, st)
 		if e != nil {
 			return no, e
 		}
@@ -318,8 +340,8 @@ func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 			return no, e
 		}
 		now := time.Now().Unix()
-		r := projectionRequest{1, b, inv, nonce, now, now + projectionTTL}
-		if !validProjectionRequest(r, now) {
+		r := projectionRequest{int(dm.kind), b, inv, nonce, now, now + projectionTTL}
+		if !validProjectionFor(r, now, dm.kind) {
 			return no, errProof
 		}
 		raw, e := json.Marshal(r)
@@ -338,10 +360,10 @@ func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 			return no, errProof
 		}
 		var reply projectionReply
-		if up.CanonicalDecode(out.buffer.Bytes(), &reply) != nil || reply.Request != r || reply.Projection.Format != 1 || reply.Projection.InventorySHA != r.InventorySHA || !validProjectionRequest(r, time.Now().Unix()) {
+		if up.CanonicalDecode(out.buffer.Bytes(), &reply) != nil || reply.Request != r || reply.Projection.Format != 1 || reply.Projection.InventorySHA != r.InventorySHA || !validProjectionFor(r, time.Now().Unix(), dm.kind) {
 			return no, errProof
 		}
-		after, e := currentProjectionBinding(st)
+		after, e := dm.binding(ctx, st)
 		if e != nil || after != b {
 			return no, errProof
 		}
@@ -351,16 +373,30 @@ func mountProjectionProvider(st *tx.DiskStore) hc.MountProjectionProvider {
 
 // ProveTransactionMounts only runs in the exact transient root helper unit.
 func ProveTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) error {
+	return legacyDomain().proveTransactionMounts(ctx, in, out)
+}
+func ProveDirectTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) error {
+	dm, close, e := directHelper(ctx, ht.GateProofHelper)
+	if e != nil {
+		return errProof
+	}
+	defer close()
+	return dm.proveTransactionMounts(ctx, in, out)
+}
+func (dm recoveryDomain) proveTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) error {
 	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || os.Getegid() != 0 {
 		return errProof
 	}
 	raw, e := io.ReadAll(io.LimitReader(in, 8193))
 	var r projectionRequest
-	if e != nil || len(raw) > 8192 || up.CanonicalDecode(raw, &r) != nil || !validProjectionRequest(r, time.Now().Unix()) {
+	if e != nil || len(raw) > 8192 || up.CanonicalDecode(raw, &r) != nil || !validProjectionFor(r, time.Now().Unix(), dm.kind) {
 		return errProof
 	}
 	cg, e := os.ReadFile("/proc/self/cgroup")
 	if e != nil || !strings.Contains(string(cg), "0::/system.slice/"+projectionPrefix+r.Nonce+".service\n") {
+		return errProof
+	}
+	if !dm.allowed(ctx, ht.GateProofHelper) {
 		return errProof
 	}
 	st, e := tx.OpenDiskStore(startup.TransactionDir)
@@ -368,11 +404,11 @@ func ProveTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) er
 		return errProof
 	}
 	defer st.Close()
-	b, e := currentProjectionBinding(st)
+	b, e := dm.binding(ctx, st)
 	if e != nil || b != r.Binding {
 		return errProof
 	}
-	d, e := hc.NewDocker()
+	d, e := dm.docker(ctx)
 	if e != nil {
 		return errProof
 	}
@@ -380,8 +416,8 @@ func ProveTransactionMounts(ctx context.Context, in io.Reader, out io.Writer) er
 	if e != nil {
 		return errProof
 	}
-	after, e := currentProjectionBinding(st)
-	if e != nil || after != b || !validProjectionRequest(r, time.Now().Unix()) {
+	after, e := dm.binding(ctx, st)
+	if e != nil || after != b || !validProjectionFor(r, time.Now().Unix(), dm.kind) {
 		return errProof
 	}
 	data, e := json.Marshal(projectionReply{r, proj})

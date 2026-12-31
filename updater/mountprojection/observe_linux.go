@@ -187,6 +187,10 @@ func Duplicate(raw []byte, path string, supervisor, docker int, expected tx.Iden
 // A source-pinned private native test can exercise this exact function with
 // isolated scratch pins, without minting a production capability.
 func reconcile(raw []byte, path string, supervisor, docker int, readScope func(int, string) (scope, error)) (uint64, error) {
+	return reconcileRetained(raw, path, supervisor, docker, func(h, d, v int, p string) (scope, error) { return readScope(h, p) })
+}
+
+func reconcileRetained(raw []byte, path string, supervisor, docker int, readScope func(int, int, int, string) (scope, error)) (uint64, error) {
 	if !strings.HasPrefix(path, State+"/") || filepath.Clean(path) != path || docker < 2 || supervisor < 2 || docker == supervisor {
 		return 0, hold
 	}
@@ -218,7 +222,7 @@ func reconcile(raw []byte, path string, supervisor, docker int, readScope func(i
 	if !bytes.Equal(raw, v.raw) || !bytes.Equal(h.raw, d.raw) || !sameFD(h.ns, d.ns) || !sameFD(h.root, d.root) || sameFD(h.ns, v.ns) {
 		return 0, hold
 	}
-	o, e := readScope(h.root, path)
+	o, e := readScope(h.root, d.root, v.root, path)
 	if e != nil {
 		return 0, hold
 	}
@@ -283,7 +287,7 @@ func reconcile(raw []byte, path string, supervisor, docker int, readScope func(i
 			return 0, hold
 		}
 	}
-	again, e := readScope(h.root, path)
+	again, e := readScope(h.root, d.root, v.root, path)
 	if e != nil || !o.equal(again) || !h.current() || !d.current() || !v.current() {
 		return 0, hold
 	}

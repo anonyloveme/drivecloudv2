@@ -10,6 +10,7 @@ import (
 	ae "telecloud/updater/authevidence"
 	"telecloud/updater/gateway"
 	hc "telecloud/updater/hostclient"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -68,8 +69,19 @@ func ProveBootstrap(c context.Context, id tx.Identity) error {
 	return nil
 }
 func New(c context.Context, st *tx.DiskStore) (admission.Config, *hc.HostDriver, error) {
+	return newDomainFactory(c, st, legacyDomain())
+}
+
+// NewDirectRecovery is the only factory passed by the direct9 service entry.
+func NewDirectRecovery(c context.Context, st *tx.DiskStore, h *ht.HostAuthority) (admission.Config, *hc.HostDriver, error) {
+	if h == nil || h.RequireHost(c, ht.GateFactory) != nil {
+		return admission.Config{}, nil, errProof
+	}
+	return newDomainFactory(c, st, recoveryDomain{kind: 2, host: h})
+}
+func newDomainFactory(c context.Context, st *tx.DiskStore, dm recoveryDomain) (admission.Config, *hc.HostDriver, error) {
 	fail := func() (admission.Config, *hc.HostDriver, error) { return admission.Config{}, nil, errProof }
-	if st == nil || c.Err() != nil {
+	if c == nil || st == nil || c.Err() != nil || !dm.allowed(c, ht.GateFactory) {
 		return fail()
 	}
 	p, e := loadProfile()
@@ -80,14 +92,14 @@ func New(c context.Context, st *tx.DiskStore) (admission.Config, *hc.HostDriver,
 	if e != nil || pol.UIOrigin != p.Origin || pol.StateDir != varRoot+"/metadata" {
 		return fail()
 	}
-	d, e := hc.NewDocker()
+	d, e := dm.docker(c)
 	if e != nil {
 		return fail()
 	}
-	if enabled, er := mountProjectionConfigured(p, st, pol); er != nil {
+	if enabled, er := dm.projectionConfigured(c, p, st, pol); er != nil {
 		return fail()
 	} else if enabled {
-		d.MountProjectionProvider = mountProjectionProvider(st)
+		d.MountProjectionProvider = dm.projectionProvider(st)
 	}
 	a, e := hc.NewArtifactStore()
 	if e != nil {
@@ -95,7 +107,7 @@ func New(c context.Context, st *tx.DiskStore) (admission.Config, *hc.HostDriver,
 	}
 	b := &hc.WorkerBarrier{Docker: d, Paths: p.WorkerPaths, Pins: p.WorkerPins}
 	h := &hc.HostDriver{Docker: d, Artifacts: a, Route: hc.Router{Call: hc.ProductionWire, Now: time.Now}, Broker: b, VerifyNoAliases: d.SealNoAliases}
-	m := &Manager{Policy: p, Store: st, H: h, Broker: b}
+	m := &Manager{domain: dm, Policy: p, Store: st, H: h, Broker: b}
 	h.Candidate = m
 	m.Recovery, e = protectedRecovery(c, m)
 	if e != nil {

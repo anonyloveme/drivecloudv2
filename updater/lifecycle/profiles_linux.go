@@ -8,6 +8,7 @@ import (
 	up "telecloud/updater"
 	b "telecloud/updater/backuparm"
 	hc "telecloud/updater/hostclient"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -41,9 +42,30 @@ func (m *Manager) profileSource(c context.Context, old, next tx.Identity) (appro
 	if e != nil {
 		return a, nilsel, e
 	}
-	a, extended, e := capabilityFor(m.Policy, g.Identity)
-	if e != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || (!firstBackupVersion(g.Identity, a.FirstB) && !extended) || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
-		return a, nilsel, errProof
+	if m.domain.kind == 2 {
+		var scope *ht.FirstB9ScopeAuthority
+		a, scope, e = m.domain.capability(c, m.Policy, g.Identity, pol)
+		if e != nil || scope == nil || old == g.Identity && !scope.CurrentFirstB(c, next) {
+			return approvedCapability{}, nilsel, errProof
+		}
+		if old != g.Identity {
+			st, ok := m.Store.(*tx.DiskStore)
+			if !ok {
+				return approvedCapability{}, nilsel, errProof
+			}
+			state, er := st.Load()
+			if er != nil || state.Installed != old || !projectionStateAccepted(state, scope.Base(), scope.Target(), func(i tx.Identity) (tx.Identity, string, error) { return completedProjectionParent(st, i) }) {
+				return approvedCapability{}, nilsel, errProof
+			}
+		}
+	} else if m.domain.kind == 1 {
+		var extended bool
+		a, extended, e = capabilityFor(m.Policy, g.Identity)
+		if e != nil || a.Format != 1 || a.Repository != pol.Repository || a.Channel != pol.Channel || a.SignerSHA != trustKey(pol.PublicKey) || !hexN(a.SignerSHA, 64) || !a.FirstB.Valid() || (!firstBackupVersion(g.Identity, a.FirstB) && !extended) || a.FirstB.Schema != old.Schema || !hexN(a.PoolID, 32) || !hexN(a.PoolSHA, 64) || !hexN(a.ScopeSealSHA, 64) || !hexN(a.PrivilegesSHA, 64) || !hexN(a.BackupABISHA, 64) {
+			return a, nilsel, errProof
+		}
+	} else {
+		return approvedCapability{}, nilsel, errProof
 	}
 	first, e := classifyGenesis(old, g.Identity)
 	if e != nil {
@@ -125,7 +147,16 @@ func (p *profileRouter) AfterPromotion(c context.Context, x hc.RuntimeIntent, pi
 	return p.later.AfterPromotion(c, x, pin, o, r)
 }
 func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, error) {
-	first, e := b.New(cfg)
+	var first *b.Boundary
+	var e error
+	switch m.domain.kind {
+	case 1:
+		first, e = b.New(cfg)
+	case 2:
+		first, e = b.NewDirect(cfg, m.domain.host)
+	default:
+		return nil, errProof
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -166,7 +197,7 @@ func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, er
 		return t, rr, nil
 	}
 	ns := b.NoSendRuntime{Docker: m.H.Docker, Store: st, Previous: prior, Signed: signature, Evidence: m.inheritedEvidence}
-	carry, e := b.NewCarry(b.CarryConfig{Daemon: approvedDockerMountPeer, HostMount: cfg.HostMount, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
+	carryConfig := b.CarryConfig{Daemon: approvedDockerMountPeer, HostMount: cfg.HostMount, ObservePrior: func(ctx context.Context, f b.CarryFacts) (b.CarryFacts, error) {
 		v, e := ns.PinCurrentQualification(ctx, f)
 		if e != nil || !v.PreviousArmed {
 			return v, e
@@ -251,7 +282,16 @@ func newProfiles(m *Manager, st *tx.DiskStore, cfg b.Config) (BackupBoundary, er
 			f.RetirementReceiptSHA = d
 		}
 		return f, nil
-	}})
+	}}
+	var carry *b.CarryBoundary
+	switch m.domain.kind {
+	case 1:
+		carry, e = b.NewCarry(carryConfig)
+	case 2:
+		carry, e = b.NewDirectCarry(carryConfig, m.domain.host)
+	default:
+		e = errProof
+	}
 	if e != nil {
 		first.Close()
 		return nil, e

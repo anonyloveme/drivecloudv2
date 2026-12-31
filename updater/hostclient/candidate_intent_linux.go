@@ -50,7 +50,7 @@ func (d *Docker) CreateStartExclusive(ctx context.Context, x RuntimeIntent, p Ca
 }
 func (d *Docker) createStartChecked(ctx context.Context, p CandidatePlan, verify, prior CandidateCheck) (CandidatePin, Observed, error) {
 	none := CandidatePin{}
-	if checkCandidateBoundary(ctx, p, verify) != nil || saveCandidateProof(p, "create-intent", p) != nil {
+	if d.checkCandidateBoundary(ctx, p, verify) != nil || saveCandidateProof(p, "create-intent", p) != nil {
 		return none, Observed{}, ErrRuntime
 	}
 	pin, e := d.CreateCandidate(ctx, p, verify, func(ctx context.Context, pin CandidatePin) error { return saveCandidateProof(p, "candidate", pin) })

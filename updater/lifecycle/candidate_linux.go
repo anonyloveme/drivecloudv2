@@ -26,6 +26,7 @@ type BackupBoundary interface {
 	AfterPromotion(context.Context, hc.RuntimeIntent, hc.CandidatePin, hc.Observed, hc.PromotionReceipt) error
 }
 type Manager struct {
+	domain         recoveryDomain
 	Policy         Profile
 	Store          tx.Store
 	H              *hc.HostDriver
@@ -60,16 +61,16 @@ func (m *Manager) platformReady(c context.Context, b hc.RuntimeBinding, n tx.Ide
 	if _, e := hc.SocketPin(); e != nil {
 		return errProof
 	}
-	if _, _, e := m.Policy.gold(false, false); e != nil {
+	if _, _, e := m.domain.gold(c, m.Policy, false, false); e != nil {
 		return errProof
 	}
-	if _, _, e := m.Policy.gold(true, false); e != nil {
+	if _, _, e := m.domain.gold(c, m.Policy, true, false); e != nil {
 		return errProof
 	}
 	if m.Backup == nil {
 		return errProof
 	}
-	if _, _, e := m.Policy.gold(true, true); e != nil {
+	if _, _, e := m.domain.gold(c, m.Policy, true, true); e != nil {
 		return errProof
 	}
 	return nil
@@ -119,7 +120,7 @@ func (m *Manager) plan(c context.Context, x hc.RuntimeIntent, private bool) (hc.
 			return hc.CandidatePlan{}, errProof
 		}
 	}
-	body, sha, e := m.Policy.gold(private, p.Backup.Enabled)
+	body, sha, e := m.domain.gold(c, m.Policy, private, p.Backup.Enabled)
 	if e != nil {
 		return hc.CandidatePlan{}, e
 	}

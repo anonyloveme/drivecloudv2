@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"telecloud/backupwire"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 
@@ -29,6 +30,8 @@ type HostMountCarryAuthority struct {
 }
 
 type hostMountScope struct {
+	domain           mountDomain
+	ctx              context.Context
 	supervisor       int
 	parentNS, hostNS unix.Stat_t
 	peer             DockerMountPeer
@@ -139,8 +142,8 @@ func (s hostMountScope) volume(base string, p Provision, fresh, allowProjection 
 		return nil, e
 	}
 	id, e := mountID(raw, path)
-	if e != nil && allowProjection {
-		id, e = supervisorMountID(raw, path, s.supervisor, p.Target)
+	if allowProjection && (e != nil || s.domain.kind != 1) {
+		id, e = s.domain.mount(s.ctx, raw, path, s.supervisor, p.Target)
 	}
 	if e != nil || id != p.StageMountID {
 		return nil, ErrUnavailable
@@ -187,7 +190,7 @@ func (s hostMountScope) mounted(path string, src unix.Stat_t, expected tx.Identi
 		return 0, false
 	}
 	id, e := mountID(raw, path)
-	_, pe = supervisorMountID(p, path, s.supervisor, expected)
+	_, pe = s.domain.mount(s.ctx, p, path, s.supervisor, expected)
 	var z unix.Stat_t
 	a, ae := s.parentStat(path)
 	return id, e == nil && pe == nil && ae == nil && unix.Lstat(path, &z) == nil && sameDir(z, src, 65532, 65532, 0700) && sameDir(a, src, 65532, 65532, 0700) && s.current() && peerView(s.peer, path, uint64(src.Dev), src.Ino)
@@ -248,7 +251,7 @@ func (s hostMountScope) move(ctx context.Context, src *os.File, path string, pro
 	var localTarget, localSource unix.Stat_t
 	otherTarget, te := s.parentStat(path)
 	otherSource, se := s.parentStat(src.Name())
-	if ctx.Err() != nil || !s.current() || !s.noMount(path) || !s.locked(lockPath) || te != nil || se != nil || unix.Lstat(path, &localTarget) != nil || unix.Lstat(src.Name(), &localSource) != nil || !sameDir(localTarget, old, 0, 0, 0700) || !sameDir(otherTarget, old, 0, 0, 0700) || !sameDir(localSource, orig, 65532, 65532, 0700) || !sameDir(otherSource, orig, 65532, 65532, 0700) {
+	if ctx.Err() != nil || s.domain.check(ctx, expected) != nil || !s.current() || !s.noMount(path) || !s.locked(lockPath) || te != nil || se != nil || unix.Lstat(path, &localTarget) != nil || unix.Lstat(src.Name(), &localSource) != nil || !sameDir(localTarget, old, 0, 0, 0700) || !sameDir(otherTarget, old, 0, 0, 0700) || !sameDir(localSource, orig, 65532, 65532, 0700) || !sameDir(otherSource, orig, 65532, 65532, 0700) {
 		return ErrUnavailable
 	}
 	if unix.MoveMount(tree, "", int(target.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH) != nil {
@@ -318,7 +321,34 @@ func (s hostMountScope) carryVolume(req HostMountRequest, a *HostMountCarryAutho
 // job and target from the stock store, plus its signed release policy and (for
 // Carry) full completed predecessor evidence. No arbitrary path or mount flags.
 func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID int, peer DockerMountPeer, selection Selection, carry *HostMountCarryAuthority) error {
-	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || supervisorPID <= 1 || !req.Target.Valid() || !digest(req.Job, 16) || !checkPeer(peer) {
+	return executeHostMount(ctx, req, supervisorPID, peer, selection, carry, stockMount())
+}
+func ExecuteDirectHostMount(ctx context.Context, req HostMountRequest, supervisorPID int, peer DockerMountPeer, selection Selection, carry *HostMountCarryAuthority, host *ht.HostAuthority) error {
+	if host == nil || host.RequireHost(ctx, ht.GateMountHelper) != nil {
+		return ErrUnavailable
+	}
+	md := mountDomain{kind: 2, host: host}
+	sc, e := md.source(ctx, req.Target)
+	if e != nil || req.Kind == HostMountCarry || carry != nil || selection.Standard || selection.Target != sc.Target() || selection.ProvisionSHA != sc.ProvisionSHA() {
+		return ErrUnavailable
+	}
+	return executeHostMount(ctx, req, supervisorPID, peer, selection, carry, md)
+}
+
+// For the independently qualified completed lineage only. This entry does
+// not authorize a future candidate: its only caller re-reads actual stock
+// job, real prior promotion, protected exact carry/selection, and proof.
+// It cannot install or infer a firstB9 grant and it cannot project two rows.
+func ExecuteQualifiedCarryMount(ctx context.Context, req HostMountRequest, supervisorPID int, peer DockerMountPeer, selection Selection, carry *HostMountCarryAuthority, host *ht.HostAuthority, scope *ht.FirstB9ScopeAuthority) error {
+	if host == nil || scope == nil || host.RequireHost(ctx, ht.GateMountHelper) != nil || scope.Require(ctx) != nil ||
+		scope.Target() != host.Target() || scope.Base() != host.Base() || scope.HostInstallSHA() != host.HostInstallSHA() ||
+		!req.Target.Valid() || req.Target.Sequence <= scope.Target().Sequence || req.Target.Schema != scope.Target().Schema {
+		return ErrUnavailable
+	}
+	return executeHostMount(ctx, req, supervisorPID, peer, selection, carry, mountDomain{kind: 3, host: host})
+}
+func executeHostMount(ctx context.Context, req HostMountRequest, supervisorPID int, peer DockerMountPeer, selection Selection, carry *HostMountCarryAuthority, md mountDomain) error {
+	if ctx == nil || ctx.Err() != nil || md.check(ctx, req.Target) != nil || os.Geteuid() != 0 || supervisorPID <= 1 || !req.Target.Valid() || !digest(req.Job, 16) || !checkPeer(peer) {
 		return ErrUnavailable
 	}
 	host, e := nsIdentity(1)
@@ -339,7 +369,7 @@ func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID i
 		return ErrUnavailable
 	}
 	defer unix.Close(dfd)
-	s := hostMountScope{supervisorPID, parent, host, peer, pfd, dfd}
+	s := hostMountScope{md, ctx, supervisorPID, parent, host, peer, pfd, dfd}
 	if !s.current() {
 		return ErrUnavailable
 	}
@@ -354,7 +384,11 @@ func ExecuteHostMount(ctx context.Context, req HostMountRequest, supervisorPID i
 			return e
 		}
 		defer src.Close()
-		return s.move(ctx, src, path, false, filepath.Join(filepath.Dir(src.Name()), "reserve.lock"), tx.Identity{})
+		var carryExpected tx.Identity
+		if md.kind == 3 {
+			carryExpected = req.Target
+		}
+		return s.move(ctx, src, path, false, filepath.Join(filepath.Dir(src.Name()), "reserve.lock"), carryExpected)
 	}
 	if req.Kind != HostMountVisibility && req.Kind != HostMountStage {
 		return ErrUnavailable

@@ -193,8 +193,8 @@ func (p CandidatePin) matches(c dcInspect) bool {
 
 type CandidateCheck func(context.Context) error
 
-func checkCandidateBoundary(ctx context.Context, p CandidatePlan, verify CandidateCheck) error {
-	if ctx == nil || ctx.Err() != nil || !p.valid() || verify == nil || verify(ctx) != nil || !p.boundaryFiles() || p.Backup.Enabled && !p.backupHostReady(true) {
+func (d *Docker) checkCandidateBoundary(ctx context.Context, p CandidatePlan, verify CandidateCheck) error {
+	if ctx == nil || ctx.Err() != nil || !p.valid() || verify == nil || verify(ctx) != nil || !p.boundaryFiles(ctx, d) || p.Backup.Enabled && !p.backupHostReady(ctx, d, true) {
 		return ErrRuntime
 	}
 	return nil
@@ -205,7 +205,7 @@ func checkCandidateBoundary(ctx context.Context, p CandidatePlan, verify Candida
 func (d *Docker) CreateCandidate(ctx context.Context, p CandidatePlan, verify CandidateCheck, remember func(context.Context, CandidatePin) error) (CandidatePin, error) {
 	var out CandidatePin
 	b, e := p.body()
-	if e != nil || remember == nil || checkCandidateBoundary(ctx, p, verify) != nil {
+	if e != nil || remember == nil || d.checkCandidateBoundary(ctx, p, verify) != nil {
 		return out, ErrRuntime
 	}
 	r, e := d.req(ctx, "POST", "/v1.41/containers/create?name="+p.name(), 201, 32<<10, bytes.NewReader(b))
@@ -233,11 +233,11 @@ func candidateCreated(s dcState) bool {
 	return s.Status == "created" && !s.Running && !s.Paused && !s.Restarting && !s.OOMKilled && !s.Dead && s.Pid == 0 && s.ExitCode == 0
 }
 func (d *Docker) StartCandidate(ctx context.Context, p CandidatePin, verify CandidateCheck) error {
-	if checkCandidateBoundary(ctx, p.Plan, verify) != nil {
+	if d.checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
 	c, e := d.inspect(ctx, p.CID)
-	if e != nil || !p.matches(c) || !candidateCreated(c.State) || d.candidateNetwork(ctx, p, c.State) != nil || d.others(ctx, p.CID, p.Plan.data()) != nil || checkCandidateBoundary(ctx, p.Plan, verify) != nil {
+	if e != nil || !p.matches(c) || !candidateCreated(c.State) || d.candidateNetwork(ctx, p, c.State) != nil || d.others(ctx, p.CID, p.Plan.data()) != nil || d.checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
 	return d.startOnce(ctx, p.CID)
@@ -269,11 +269,11 @@ func (d *Docker) SealCandidate(ctx context.Context, p CandidatePin) error {
 // Only disposable network-none trial may be torn down by the preactivation
 // path. Private admission is irreversible and cannot trigger this rollback.
 func (d *Docker) StopCandidate(ctx context.Context, p CandidatePin, prior Observed, verify CandidateCheck) error {
-	if p.Plan.Private || checkCandidateBoundary(ctx, p.Plan, verify) != nil {
+	if p.Plan.Private || d.checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
 	o, e := d.ObserveCandidate(ctx, p)
-	if e != nil || o != prior || d.others(ctx, p.CID, p.Plan.data()) != nil || checkCandidateBoundary(ctx, p.Plan, verify) != nil {
+	if e != nil || o != prior || d.others(ctx, p.CID, p.Plan.data()) != nil || d.checkCandidateBoundary(ctx, p.Plan, verify) != nil {
 		return ErrRuntime
 	}
 	if _, e = d.req(ctx, "POST", "/v1.41/containers/"+p.CID+"/kill?signal=SIGTERM", 204, 0, nil); e != nil {

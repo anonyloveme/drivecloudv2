@@ -22,6 +22,7 @@ import (
 	b "telecloud/updatebridge"
 	up "telecloud/updater"
 	"telecloud/updater/authevidence"
+	ht "telecloud/updater/hosttransition"
 	tx "telecloud/updater/transaction"
 	"time"
 )
@@ -246,9 +247,30 @@ func New(cfg Config, store tx.Store, driver tx.Driver) (*Service, error) {
 	return s, nil
 }
 
+// NewDirect cannot fall back to an ordinary service if actual host lineage
+// is missing. All stock session/current state/rate/route/ready checks continue.
+func NewDirect(ctx context.Context, host *ht.HostAuthority, cfg Config, store tx.Store, driver tx.Driver) (*Service, error) {
+	if host == nil || host.RequireHost(ctx, ht.GateFactory) != nil {
+		return nil, tx.ErrState
+	}
+	s, e := New(cfg, store, driver)
+	if e != nil {
+		return nil, e
+	}
+	s.direct = true
+	s.host = host
+	if s.requireHost(ctx, ht.GateFactory) != nil {
+		return nil, tx.ErrState
+	}
+	return s, nil
+}
+
 // ServeActivated accepts exactly one already-owned systemd socket. This never
 // unlinks or rebinds a socket nor widens an arbitrary filesystem path.
 func (s *Service) ServeActivated(ctx context.Context, file *os.File) error {
+	if s.requireHost(ctx, ht.GateAdmissionHandle) != nil {
+		return tx.ErrState
+	}
 	if s == nil || s.Engine == nil || file == nil || os.Geteuid() != 0 || !trusted(filepath.Dir(b.Socket), true) {
 		return tx.ErrState
 	}
