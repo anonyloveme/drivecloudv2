@@ -1,0 +1,12 @@
+name: DriveCloud V2 version bump candidate (no signing key)
+on:
+  push:
+    branches: [master]
+    paths:
+      - release-request.json
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.repository == 'anonyloveme/drivecloudv2' && github.ref == 'refs/heads/master' && github.run_attempt == '1'
+    uses: anonyloveme/drivecloudv2/.github/workflows/drivecloud-v2-auto-build.yml@039f43de92ad36fb025fbbc8df84ec59dad68377
