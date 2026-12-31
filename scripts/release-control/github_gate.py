@@ -148,13 +148,22 @@ def ancestor(base,head):
 def materialize(r,d):
     require(not d.exists());d.mkdir(mode=0o700)
     run=api("GET","/actions/runs/"+str(r["candidate_run_id"]))
-    require(run["id"]==r["candidate_run_id"] and run["event"]=="workflow_dispatch" and run["status"]=="completed" and run["conclusion"]=="success" and run["head_sha"]==r["candidate_control_commit"] and run["head_branch"]=="drivecloud-release-control" and run["repository"]["full_name"]==REPO and run["head_repository"]["full_name"]==REPO and run["path"] in (".github/workflows/drivecloud-v2-candidate.yml",".github/workflows/drivecloud-v2-candidate.yml@refs/heads/drivecloud-release-control"))
+    # The legacy protected dispatch path remains strict and unchanged for all
+    # pre-existing releases. The optional new push path is fail-closed until
+    # its reviewed pin/template is installed on the protected control ref.
+    if run["event"] == "workflow_dispatch":
+        require(run["id"]==r["candidate_run_id"] and run["event"]=="workflow_dispatch" and run["status"]=="completed" and run["conclusion"]=="success" and run["head_sha"]==r["candidate_control_commit"] and run["head_branch"]=="drivecloud-release-control" and run["repository"]["full_name"]==REPO and run["head_repository"]["full_name"]==REPO and run["path"] in (".github/workflows/drivecloud-v2-candidate.yml",".github/workflows/drivecloud-v2-candidate.yml@refs/heads/drivecloud-release-control"))
+        artifact_head = r["candidate_control_commit"]
+    else:
+        require(run["id"]==r["candidate_run_id"] and run["status"]=="completed" and run["conclusion"]=="success" and run["repository"]["full_name"]==REPO and run["head_repository"]["full_name"]==REPO)
+        from auto_candidate_gate import verify_auto_candidate
+        artifact_head = verify_auto_candidate(run,r,api=api,require=require,is_hex=is_hex)
     ancestor(r["candidate_control_commit"],os.environ["GITHUB_SHA"])
     master=ref("heads/master");require(master is not None)
     ancestor(r["commit"],master)
     art=api("GET","/actions/artifacts/"+str(r["candidate_artifact_id"]))
     require(art["id"]==r["candidate_artifact_id"] and art["name"]=="drivecloud-v2-candidate-"+r["commit"] and art["expired"] is False and 64<=art["size_in_bytes"]<=LIMIT+(1<<20))
-    require(art["workflow_run"]["id"]==run["id"] and art["workflow_run"]["head_sha"]==r["candidate_control_commit"])
+    require(art["workflow_run"]["id"]==run["id"] and art["workflow_run"]["head_sha"]==artifact_head)
     archive=d/"candidate.zip"
     with archive.open("xb") as f:
         checked_run(["gh","api","--method","GET","repos/"+REPO+"/actions/artifacts/"+str(art["id"])+"/zip"],output=f)
