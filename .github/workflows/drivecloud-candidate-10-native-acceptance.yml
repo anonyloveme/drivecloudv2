@@ -1,0 +1,74 @@
+name: DriveCloud candidate 10 native ARM64 verification (unsigned)
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: drivecloud-unsigned-candidate-10-native-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      github.repository == 'anonyloveme/drivecloudv2' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/master' &&
+      github.actor == 'anonyloveme' &&
+      github.triggering_actor == 'anonyloveme' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      QA_SCRIPT: scripts/qa/candidate-10-native-acceptance.py
+      QA_HASH: b060b932fc04f7b1f5946ca5527f895693e64d412ad7a6c093c1d782639fd934
+    steps:
+      - name: Check out the exact two-path verification commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the original product source separately
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5610d793db6ac53bdd7f7af8be4301e8fefa8e83
+          path: candidate-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up the pinned compiler for the disposable test client only
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - name: Verify and retrieve the original unsigned Actions artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ARCH" = ARM64
+          test "$QA_RUNNER_ENVIRONMENT" = github-hosted
+          printf '%s  %s\n' "$QA_HASH" "$QA_SCRIPT" | sha256sum -c -
+          env RUNNER_ENVIRONMENT="$QA_RUNNER_ENVIRONMENT" python3 -I "$QA_SCRIPT" download
+      - name: Exercise the original executable on isolated native ARM64
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s  %s\n' "$QA_HASH" "$QA_SCRIPT" | sha256sum -c -
+          mkdir -m 700 "$RUNNER_TEMP/dc-native-10/home"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/dc-native-10/home" LANG=C.UTF-8 \
+            GOTOOLCHAIN=local GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            RUNNER_ENVIRONMENT="$QA_RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" \
+            python3 -I "$QA_SCRIPT" runtime
+      - name: Upload the acceptance receipt only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-native-candidate-10-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/dc-native-10/receipt.json
+          if-no-files-found: error
+          retention-days: 7
